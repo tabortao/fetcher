@@ -436,8 +436,19 @@ class ArticleFetcher:
                 
             # 段落
             if element.name == 'p':
-                text = self.parse_content_to_markdown(element, depth + 1).strip()
+                # 对于p标签，直接提取文本内容（包括span等子标签）
+                # 不再递归调用，避免处理复杂嵌套时丢失内容
+                text = element.get_text().strip()
+                # 清理特殊空白字符
+                text = text.replace('\xa0', ' ').replace('\u3000', ' ')
                 if text:
+                    # 检查是否需要加粗（微信公众号可能用<b>或<strong>包裹整个段落）
+                    if element.find('b') or element.find('strong'):
+                        # 检查是否整个段落都被加粗
+                        children_text = ''.join([child.get_text() if hasattr(child, 'get_text') else str(child) for child in element.children])
+                        if children_text.strip() == text:
+                            # 整个段落都被加粗
+                            text = f"**{text}**"
                     markdown_lines.append('\n' + text + '\n')
             
             # 标题
