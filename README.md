@@ -24,6 +24,10 @@ uv venv
 
 # 安装依赖
 uv pip install -r requirements.txt
+
+# 安装Playwright浏览器（可选，用于备用方案）
+uv pip install playwright
+playwright install chromium
 ```
 
 ### 使用 pip
@@ -40,6 +44,10 @@ source .venv/bin/activate
 
 # 安装依赖
 pip install -r requirements.txt
+
+# 安装Playwright浏览器（可选，用于备用方案）
+pip install playwright
+playwright install chromium
 ```
 
 ## 知乎文章抓取配置（可选）
@@ -153,10 +161,30 @@ fetcher/
 
 ## 支持的网站
 
-- 微信公众号文章
-- 各类博客平台（掘金、简书、CSDN等）
-- 新闻网站
-- 其他通用网页
+- ✅ 微信公众号文章
+- ✅ 各类博客平台（掘金、CSDN、博客园等）
+- ✅ 新闻网站（腾讯新闻、新浪新闻、网易新闻、搜狐新闻等）
+- ✅ GitHub 项目页面
+- ✅ 知乎专栏（需要Cookie）
+- ✅ 小红书笔记（需要Cookie）
+- ✅ 其他通用网页
+
+## 抓取策略
+
+Fetcher 采用双模式抓取策略：
+
+1. **主模式（HTTP请求）**：快速、轻量，适用于大多数静态网页
+2. **备用模式（Playwright）**：当主模式失败时自动启用，模拟真实浏览器，支持：
+   - JavaScript动态渲染的页面
+   - 需要登录验证的网站（配合Cookie）
+   - 有反爬虫机制的网站
+
+## 注意事项
+
+1. 请遵守网站的robots.txt协议和使用条款
+2. 部分网站可能有反爬虫机制，建议适当控制抓取频率
+3. 图片下载失败时会跳过并继续处理其他内容
+4. 对于知乎和小红书，需要在 `.env` 文件中配置有效的Cookie
 
 ## 注意事项
 

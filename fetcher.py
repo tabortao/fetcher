@@ -25,6 +25,14 @@ if sys.platform == 'win32':
 # 加载环境变量
 load_dotenv()
 
+# Playwright支持（可选）
+try:
+    from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+    PLAYWRIGHT_AVAILABLE = True
+except ImportError:
+    PLAYWRIGHT_AVAILABLE = False
+load_dotenv()
+
 
 class ArticleFetcher:
     """通用网页文章抓取器"""
@@ -101,11 +109,8 @@ class ArticleFetcher:
             
             if response.status_code != 200:
                 print(f"✗ 请求失败: HTTP {response.status_code}")
-                return {
-                    'success': False,
-                    'error': f'HTTP {response.status_code}',
-                    'url': url
-                }
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'zhihu')
             
             # 从页面中提取初始状态数据
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -134,11 +139,8 @@ class ArticleFetcher:
                 
                 if not article_div:
                     print("✗ 无法提取文章内容，Cookie可能已失效")
-                    return {
-                        'success': False,
-                        'error': '无法提取文章内容',
-                        'url': url
-                    }
+                    # 尝试Playwright备用方案
+                    return self.fetch_with_playwright(url, 'zhihu')
                 
                 author = ''
                 author_elem = soup.find('div', class_='AuthorInfo-name')
@@ -172,11 +174,8 @@ class ArticleFetcher:
             
             if not article_div:
                 print("✗ 无法提取文章内容")
-                return {
-                    'success': False,
-                    'error': '无法提取文章内容',
-                    'url': url
-                }
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'zhihu')
             
             # 提取并下载图片
             images = article_div.find_all('img') if hasattr(article_div, 'find_all') else []
@@ -241,13 +240,8 @@ class ArticleFetcher:
         except Exception as e:
             error_msg = f"抓取失败: {e}"
             print(f"\n✗ {error_msg}")
-            import traceback
-            traceback.print_exc()
-            return {
-                'success': False,
-                'error': error_msg,
-                'url': url
-            }
+            # 尝试Playwright备用方案
+            return self.fetch_with_playwright(url, 'zhihu')
     
     def get_image_extension(self, url, content_type=None):
         """
@@ -634,35 +628,65 @@ class ArticleFetcher:
             }
         
         try:
+            # 处理短链接
+            if 'xhslink.com' in url:
+                print("检测到短链接，正在解析...")
+                headers = self.headers.copy()
+                headers['Cookie'] = self.xiaohongshu_cookie
+                response = requests.get(url, headers=headers, allow_redirects=False, timeout=30)
+                if response.status_code in [301, 302, 303, 307, 308]:
+                    url = response.headers.get('Location', url)
+                    print(f"重定向到: {url}")
+            
             # 设置小红书专用Headers
             headers = self.headers.copy()
             headers['Cookie'] = self.xiaohongshu_cookie
             headers['Referer'] = 'https://www.xiaohongshu.com'
+            headers['Origin'] = 'https://www.xiaohongshu.com'
+            headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8'
+            headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
+            headers['Cache-Control'] = 'no-cache'
+            headers['Pragma'] = 'no-cache'
+            headers['Sec-Ch-Ua'] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
+            headers['Sec-Ch-Ua-Mobile'] = '?0'
+            headers['Sec-Ch-Ua-Platform'] = '"Windows"'
+            headers['Sec-Fetch-Dest'] = 'document'
+            headers['Sec-Fetch-Mode'] = 'navigate'
+            headers['Sec-Fetch-Site'] = 'same-origin'
+            headers['Sec-Fetch-User'] = '?1'
+            headers['Upgrade-Insecure-Requests'] = '1'
             
             # 访问页面
             response = requests.get(url, headers=headers, timeout=30)
             
             if response.status_code != 200:
                 print(f"✗ 请求失败: HTTP {response.status_code}")
-                return {
-                    'success': False,
-                    'error': f'HTTP {response.status_code}',
-                    'url': url
-                }
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'xiaohongshu')
+            
+            # 检查页面标题
+            soup = BeautifulSoup(response.text, 'html.parser')
+            page_title = soup.title.string if soup.title else ''
+            
+            if '不见了' in page_title or '登录' in page_title:
+                print(f"⚠️  页面提示: {page_title}")
+                print("可能原因：Cookie已失效或内容需要登录查看")
+                print("请尝试重新获取Cookie并更新 .env 文件")
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'xiaohongshu')
             
             # 从页面中提取初始状态数据
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # 查找script标签中的初始数据
             initial_data = None
             for script in soup.find_all('script'):
                 script_text = script.string or ''
                 if 'window.__INITIAL_STATE__' in script_text:
-                    # 提取JSON数据
-                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?})\s*</script>', script_text, re.DOTALL)
+                    # 提取JSON数据 - 使用更宽松的正则
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.+})\s*$', script_text, re.DOTALL)
                     if match:
                         try:
-                            initial_data = json.loads(match.group(1))
+                            # 替换undefined为null
+                            json_str = match.group(1).replace('undefined', 'null')
+                            initial_data = json.loads(json_str)
                             break
                         except json.JSONDecodeError as e:
                             print(f"JSON解析错误: {e}")
@@ -677,18 +701,28 @@ class ArticleFetcher:
                 }
             
             # 提取笔记数据
-            note_data = initial_data.get('note', {}).get('noteDetailMap', {})
-            if not note_data:
-                print("✗ 未找到笔记数据")
-                return {
-                    'success': False,
-                    'error': '未找到笔记数据',
-                    'url': url
-                }
+            note_detail_map = initial_data.get('note', {}).get('noteDetailMap', {})
             
-            # 获取第一个笔记（通常只有一个）
-            note_id = list(note_data.keys())[0]
-            note = note_data[note_id].get('note', {})
+            if not note_detail_map or note_detail_map.get('null'):
+                print("✗ 未找到有效的笔记数据")
+                print("可能原因：")
+                print("  1. Cookie不完整或已失效")
+                print("  2. 需要完整的Cookie（包括a1, webId等字段）")
+                print("  3. 笔记内容需要登录查看")
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'xiaohongshu')
+            
+            # 获取第一个有效的笔记（排除null key）
+            note = None
+            for key, value in note_detail_map.items():
+                if key and key != 'null' and isinstance(value, dict) and 'note' in value:
+                    note = value['note']
+                    break
+            
+            if not note:
+                print("✗ 笔记内容为空")
+                # 尝试Playwright备用方案
+                return self.fetch_with_playwright(url, 'xiaohongshu')
             
             # 提取基本信息
             title = note.get('title', '')
@@ -717,7 +751,7 @@ class ArticleFetcher:
                     # 处理小红书图片URL
                     if img_url.startswith('//'):
                         img_url = 'https:' + img_url
-                    # 尝试获取更高质量的图片
+                    # 移除已有参数，添加高质量参数
                     if '?' in img_url:
                         img_url = img_url.split('?')[0]
                     img_url += '?imageView2/2/w/1080/format/webp'
@@ -740,8 +774,13 @@ class ArticleFetcher:
                 if img_url:
                     if img_url.startswith('//'):
                         img_url = 'https:' + img_url
-                    if img_url in self.image_map:
-                        local_file = self.image_map[img_url]
+                    # 移除参数以匹配image_map中的key
+                    if '?' in img_url:
+                        img_url = img_url.split('?')[0]
+                    img_url_with_param = img_url + '?imageView2/2/w/1080/format/webp'
+                    
+                    if img_url_with_param in self.image_map:
+                        local_file = self.image_map[img_url_with_param]
                         full_markdown += f"![图片](images/{local_file})\n\n"
             
             # 添加描述
@@ -783,13 +822,324 @@ class ArticleFetcher:
         except Exception as e:
             error_msg = f"抓取失败: {e}"
             print(f"\n✗ {error_msg}")
-            import traceback
-            traceback.print_exc()
+            # 尝试Playwright备用方案
+            return self.fetch_with_playwright(url, 'xiaohongshu')
+    
+    def fetch_with_playwright(self, url, site_type='general'):
+        """
+        使用Playwright模拟浏览器抓取（备用方案）
+        
+        Args:
+            url: 文章URL
+            site_type: 网站类型 ('zhihu', 'xiaohongshu', 'general')
+            
+        Returns:
+            dict: 抓取结果
+        """
+        if not PLAYWRIGHT_AVAILABLE:
+            print("⚠️  Playwright未安装，无法使用备用方案")
+            print("安装方法: pip install playwright && playwright install chromium")
             return {
                 'success': False,
-                'error': error_msg,
+                'error': 'Playwright未安装',
                 'url': url
             }
+        
+        print(f"\n使用 Playwright 备用方案抓取...\n")
+        
+        try:
+            with sync_playwright() as p:
+                # 启动浏览器
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(
+                    user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                )
+                
+                # 添加Cookie
+                if site_type == 'zhihu' and self.zhihu_cookie:
+                    cookies = self._parse_cookie_string(self.zhihu_cookie, '.zhihu.com')
+                    context.add_cookies(cookies)
+                elif site_type == 'xiaohongshu' and self.xiaohongshu_cookie:
+                    cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
+                    context.add_cookies(cookies)
+                
+                page = context.new_page()
+                
+                # 访问页面
+                page.goto(url, wait_until='networkidle', timeout=60000)
+                
+                # 等待内容加载
+                time.sleep(2)
+                
+                # 获取页面内容
+                content = page.content()
+                
+                browser.close()
+                
+                # 解析内容
+                soup = BeautifulSoup(content, 'html.parser')
+                
+                if site_type == 'zhihu':
+                    return self._parse_zhihu_from_html(soup, url)
+                elif site_type == 'xiaohongshu':
+                    return self._parse_xiaohongshu_from_html(soup, url)
+                else:
+                    return self._parse_general_from_html(soup, url)
+                    
+        except PlaywrightTimeoutError:
+            return {
+                'success': False,
+                'error': 'Playwright超时',
+                'url': url
+            }
+        except Exception as e:
+            return {
+                'success': False,
+                'error': f'Playwright错误: {e}',
+                'url': url
+            }
+    
+    def _parse_cookie_string(self, cookie_string, domain):
+        """解析Cookie字符串为Playwright格式"""
+        cookies = []
+        for item in cookie_string.split(';'):
+            item = item.strip()
+            if '=' in item:
+                name, value = item.split('=', 1)
+                cookies.append({
+                    'name': name.strip(),
+                    'value': value.strip(),
+                    'domain': domain,
+                    'path': '/'
+                })
+        return cookies
+    
+    def _parse_zhihu_from_html(self, soup, url):
+        """从HTML解析知乎文章"""
+        try:
+            # 提取初始数据
+            initial_data = None
+            for script in soup.find_all('script'):
+                script_text = script.string or ''
+                if 'window.__INITIAL_STATE__' in script_text:
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
+                    if match:
+                        try:
+                            initial_data = json.loads(match.group(1))
+                            break
+                        except:
+                            pass
+            
+            if initial_data:
+                article_data = initial_data.get('article', {})
+                title = article_data.get('title', '未知标题')
+                author = article_data.get('author', {}).get('name', '')
+                created = article_data.get('created', 0)
+                content_html = article_data.get('content', '')
+                
+                if content_html:
+                    article_div = BeautifulSoup(content_html, 'html.parser')
+                else:
+                    article_div = soup.find('div', class_='Post-RichText')
+                
+                if not article_div:
+                    return {'success': False, 'error': '无法提取内容', 'url': url}
+                
+                # 提取图片
+                images = article_div.find_all('img') if hasattr(article_div, 'find_all') else []
+                print(f"\n找到 {len(images)} 张图片，开始下载...\n")
+                for img in images:
+                    img_url = img.get('src') or img.get('data-actualsrc')
+                    if img_url and img_url.startswith('//'):
+                        img_url = 'https:' + img_url
+                    if img_url:
+                        self.download_image(img_url)
+                
+                # 转换Markdown
+                markdown_content = self.parse_content_to_markdown(article_div)
+                
+                # 构建完整内容
+                publish_time = datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S') if created else ''
+                full_markdown = f"# {title}\n\n"
+                if author:
+                    full_markdown += f"**作者：** {author}\n\n"
+                if publish_time:
+                    full_markdown += f"**发布时间：** {publish_time}\n\n"
+                full_markdown += "---\n\n" + markdown_content.strip() + "\n\n---\n\n"
+                full_markdown += f"**原文链接：** {url}\n"
+                
+                # 保存文件
+                safe_title = self.sanitize_filename(title)
+                md_filepath = self.output_dir / f"{safe_title}.md"
+                counter = 1
+                while md_filepath.exists():
+                    md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+                    counter += 1
+                
+                with open(md_filepath, 'w', encoding='utf-8') as f:
+                    f.write(full_markdown)
+                
+                print(f"\n✓ 文章已保存: {md_filepath}")
+                
+                return {
+                    'success': True,
+                    'title': title,
+                    'author': author,
+                    'md_path': str(md_filepath),
+                    'images_count': len(self.image_map),
+                    'url': url
+                }
+            
+            return {'success': False, 'error': '无法解析数据', 'url': url}
+            
+        except Exception as e:
+            return {'success': False, 'error': str(e), 'url': url}
+    
+    def _parse_xiaohongshu_from_html(self, soup, url):
+        """从HTML解析小红书笔记"""
+        try:
+            # 提取初始数据
+            for script in soup.find_all('script'):
+                script_text = script.string or ''
+                if 'window.__INITIAL_STATE__' in script_text:
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.+})\s*$', script_text, re.DOTALL)
+                    if match:
+                        try:
+                            json_str = match.group(1).replace('undefined', 'null')
+                            initial_data = json.loads(json_str)
+                            
+                            note_detail_map = initial_data.get('note', {}).get('noteDetailMap', {})
+                            note = None
+                            for key, value in note_detail_map.items():
+                                if key and key != 'null' and 'note' in value:
+                                    note = value['note']
+                                    break
+                            
+                            if note:
+                                title = note.get('title', '')
+                                desc = note.get('desc', '')
+                                nickname = note.get('user', {}).get('nickname', '')
+                                liked_count = note.get('likedCount', 0)
+                                
+                                if not title and desc:
+                                    title = desc[:30] + '...' if len(desc) > 30 else desc
+                                
+                                print(f"标题: {title}")
+                                if nickname:
+                                    print(f"作者: {nickname}")
+                                
+                                # 提取图片
+                                image_list = note.get('imageList', [])
+                                print(f"\n找到 {len(image_list)} 张图片，开始下载...\n")
+                                
+                                for img_info in image_list:
+                                    img_url = img_info.get('urlDefault') or img_info.get('url')
+                                    if img_url:
+                                        if img_url.startswith('//'):
+                                            img_url = 'https:' + img_url
+                                        if '?' in img_url:
+                                            img_url = img_url.split('?')[0]
+                                        img_url += '?imageView2/2/w/1080/format/webp'
+                                        self.download_image(img_url)
+                                
+                                # 构建Markdown
+                                full_markdown = f"# {title}\n\n"
+                                if nickname:
+                                    full_markdown += f"**作者：** {nickname}\n\n"
+                                if liked_count:
+                                    full_markdown += f"**点赞数：** {liked_count}\n\n"
+                                full_markdown += "---\n\n"
+                                
+                                for img_info in image_list:
+                                    img_url = img_info.get('urlDefault') or img_info.get('url')
+                                    if img_url:
+                                        if img_url.startswith('//'):
+                                            img_url = 'https:' + img_url
+                                        if '?' in img_url:
+                                            img_url = img_url.split('?')[0]
+                                        img_url_with_param = img_url + '?imageView2/2/w/1080/format/webp'
+                                        if img_url_with_param in self.image_map:
+                                            full_markdown += f"![图片](images/{self.image_map[img_url_with_param]})\n\n"
+                                
+                                if desc:
+                                    full_markdown += "## 正文\n\n" + desc + "\n\n"
+                                
+                                full_markdown += "---\n\n**原文链接：** " + url + "\n"
+                                
+                                # 保存文件
+                                safe_title = self.sanitize_filename(title)
+                                md_filepath = self.output_dir / f"{safe_title}.md"
+                                counter = 1
+                                while md_filepath.exists():
+                                    md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+                                    counter += 1
+                                
+                                with open(md_filepath, 'w', encoding='utf-8') as f:
+                                    f.write(full_markdown)
+                                
+                                print(f"\n✓ 笔记已保存: {md_filepath}")
+                                
+                                return {
+                                    'success': True,
+                                    'title': title,
+                                    'author': nickname,
+                                    'md_path': str(md_filepath),
+                                    'images_count': len(self.image_map),
+                                    'url': url
+                                }
+                        except:
+                            pass
+            
+            return {'success': False, 'error': '无法解析数据', 'url': url}
+            
+        except Exception as e:
+            return {'success': False, 'error': str(e), 'url': url}
+    
+    def _parse_general_from_html(self, soup, url):
+        """从HTML解析通用网页"""
+        # 使用现有的fetch逻辑
+        title_tag = soup.find('h1')
+        title = title_tag.get_text().strip() if title_tag else '未知标题'
+        
+        content_div = soup.find('article') or soup.find('main') or soup.find('body')
+        if not content_div:
+            return {'success': False, 'error': '无法提取内容', 'url': url}
+        
+        # 提取图片
+        images = content_div.find_all('img')
+        print(f"\n找到 {len(images)} 张图片，开始下载...\n")
+        for img in images:
+            img_url = img.get('src') or img.get('data-src')
+            if img_url:
+                if not img_url.startswith('http'):
+                    img_url = urljoin(url, img_url)
+                self.download_image(img_url)
+        
+        # 转换Markdown
+        markdown_content = self.parse_content_to_markdown(content_div)
+        
+        full_markdown = f"# {title}\n\n---\n\n{markdown_content.strip()}\n\n---\n\n**原文链接：** {url}\n"
+        
+        # 保存文件
+        safe_title = self.sanitize_filename(title)
+        md_filepath = self.output_dir / f"{safe_title}.md"
+        counter = 1
+        while md_filepath.exists():
+            md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+            counter += 1
+        
+        with open(md_filepath, 'w', encoding='utf-8') as f:
+            f.write(full_markdown)
+        
+        print(f"\n✓ 文章已保存: {md_filepath}")
+        
+        return {
+            'success': True,
+            'title': title,
+            'md_path': str(md_filepath),
+            'images_count': len(self.image_map),
+            'url': url
+        }
     
     def get_title(self, url):
         """
@@ -1019,11 +1369,8 @@ class ArticleFetcher:
         except Exception as e:
             error_msg = f"抓取失败: {e}"
             print(f"\n✗ {error_msg}")
-            return {
-                'success': False,
-                'error': error_msg,
-                'url': url
-            }
+            print("\n尝试使用 Playwright 备用方案...")
+            return self.fetch_with_playwright(url, 'general')
 
 
 def main():
