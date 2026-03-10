@@ -10,15 +10,20 @@ import re
 import random
 import time
 import sys
+import json
 from datetime import datetime
 from urllib.parse import urlparse, urljoin
 from pathlib import Path
 import mimetypes
+from dotenv import load_dotenv
 
 # 修复Windows终端编码问题
 if sys.platform == 'win32':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
+
+# 加载环境变量
+load_dotenv()
 
 
 class ArticleFetcher:
@@ -50,6 +55,199 @@ class ArticleFetcher:
         self.image_map = {}
         # 当前页面的基础URL
         self.base_url = None
+        
+        # 加载Cookie
+        self.zhihu_cookie = os.getenv('ZHIHU_COOKIE', '')
+        self.xiaohongshu_cookie = os.getenv('XIAOHONGSHU_COOKIE', '')
+    
+    def is_zhihu_url(self, url):
+        """判断是否为知乎URL"""
+        return 'zhihu.com' in url
+    
+    def is_xiaohongshu_url(self, url):
+        """判断是否为小红书URL"""
+        return 'xiaohongshu.com' in url or 'xhslink.com' in url
+    
+    def fetch_zhihu_article(self, url):
+        """
+        抓取知乎专栏文章
+        
+        Args:
+            url: 知乎专栏文章URL
+            
+        Returns:
+            dict: 抓取结果
+        """
+        print(f"正在抓取知乎文章: {url}\n")
+        
+        if not self.zhihu_cookie:
+            print("⚠️  未配置知乎Cookie，请在 .env 文件中设置 ZHIHU_COOKIE")
+            print("提示：复制 .env.example 为 .env 并填入你的知乎Cookie")
+            return {
+                'success': False,
+                'error': '未配置知乎Cookie',
+                'url': url
+            }
+        
+        try:
+            # 设置知乎专用Headers
+            headers = self.headers.copy()
+            headers['Cookie'] = self.zhihu_cookie
+            headers['Referer'] = 'https://www.zhihu.com'
+            headers['x-requested-with'] = 'fetch'
+            
+            # 先尝试访问页面获取初始数据
+            response = requests.get(url, headers=headers, timeout=30)
+            
+            if response.status_code != 200:
+                print(f"✗ 请求失败: HTTP {response.status_code}")
+                return {
+                    'success': False,
+                    'error': f'HTTP {response.status_code}',
+                    'url': url
+                }
+            
+            # 从页面中提取初始状态数据
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # 查找script标签中的初始数据
+            initial_data = None
+            for script in soup.find_all('script'):
+                script_text = script.string or ''
+                if 'window.__INITIAL_STATE__' in script_text:
+                    # 提取JSON数据
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
+                    if match:
+                        try:
+                            initial_data = json.loads(match.group(1))
+                            break
+                        except json.JSONDecodeError:
+                            pass
+            
+            if not initial_data:
+                # 尝试从meta标签获取
+                title_meta = soup.find('meta', property='og:title')
+                title = title_meta.get('content', '未知标题') if title_meta else '未知标题'
+                
+                # 查找文章内容
+                article_div = soup.find('div', class_='Post-RichText') or soup.find('div', class_='RichText')
+                
+                if not article_div:
+                    print("✗ 无法提取文章内容，Cookie可能已失效")
+                    return {
+                        'success': False,
+                        'error': '无法提取文章内容',
+                        'url': url
+                    }
+                
+                author = ''
+                author_elem = soup.find('div', class_='AuthorInfo-name')
+                if author_elem:
+                    author = author_elem.get_text().strip()
+            else:
+                # 从初始数据中提取文章信息
+                article_data = initial_data.get('article', {})
+                title = article_data.get('title', '未知标题')
+                author = article_data.get('author', {}).get('name', '')
+                created = article_data.get('created', 0)
+                
+                # 获取文章内容HTML
+                content_html = article_data.get('content', '')
+                
+                if content_html:
+                    article_div = BeautifulSoup(content_html, 'html.parser')
+                else:
+                    # 尝试从页面中获取
+                    article_div = soup.find('div', class_='Post-RichText') or soup.find('div', class_='RichText')
+            
+            print(f"标题: {title}")
+            if author:
+                print(f"作者: {author}")
+            if 'created' in dir() and created:
+                publish_time = datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S')
+                print(f"发布时间: {publish_time}")
+            else:
+                publish_time = ''
+                created = 0
+            
+            if not article_div:
+                print("✗ 无法提取文章内容")
+                return {
+                    'success': False,
+                    'error': '无法提取文章内容',
+                    'url': url
+                }
+            
+            # 提取并下载图片
+            images = article_div.find_all('img') if hasattr(article_div, 'find_all') else []
+            print(f"\n找到 {len(images)} 张图片，开始下载...\n")
+            
+            for img in images:
+                img_url = img.get('src') or img.get('data-original') or img.get('data-src') or img.get('data-actualsrc')
+                if img_url:
+                    # 处理知乎图片URL
+                    if img_url.startswith('//'):
+                        img_url = 'https:' + img_url
+                    if 'zhimg.com' in img_url:
+                        # 确保获取原图
+                        if '?' not in img_url:
+                            img_url += '?source=1a25058c'
+                    self.download_image(img_url)
+            
+            print(f"\n成功下载 {len(self.image_map)} 张图片\n")
+            
+            # 转换为Markdown
+            markdown_content = self.parse_content_to_markdown(article_div)
+            
+            # 构建完整Markdown
+            full_markdown = f"# {title}\n\n"
+            if author:
+                full_markdown += f"**作者：** {author}\n\n"
+            if publish_time:
+                full_markdown += f"**发布时间：** {publish_time}\n\n"
+            full_markdown += "---\n\n"
+            full_markdown += markdown_content.strip()
+            full_markdown += "\n\n---\n\n"
+            full_markdown += f"**原文链接：** {url}\n"
+            
+            # 保存文件
+            safe_title = self.sanitize_filename(title)
+            md_filename = f"{safe_title}.md"
+            md_filepath = self.output_dir / md_filename
+            
+            counter = 1
+            while md_filepath.exists():
+                md_filename = f"{safe_title}_{counter}.md"
+                md_filepath = self.output_dir / md_filename
+                counter += 1
+            
+            with open(md_filepath, 'w', encoding='utf-8') as f:
+                f.write(full_markdown)
+            
+            print(f"\n✓ 文章已保存: {md_filepath}")
+            print(f"✓ 图片已保存到: {self.images_dir}")
+            
+            return {
+                'success': True,
+                'title': title,
+                'author': author,
+                'publish_time': publish_time,
+                'md_path': str(md_filepath),
+                'images_dir': str(self.images_dir),
+                'images_count': len(self.image_map),
+                'url': url
+            }
+            
+        except Exception as e:
+            error_msg = f"抓取失败: {e}"
+            print(f"\n✗ {error_msg}")
+            import traceback
+            traceback.print_exc()
+            return {
+                'success': False,
+                'error': error_msg,
+                'url': url
+            }
     
     def get_image_extension(self, url, content_type=None):
         """
@@ -414,6 +612,236 @@ class ArticleFetcher:
         
         return '\n'.join(md_rows)
     
+    def fetch_xiaohongshu_note(self, url):
+        """
+        抓取小红书笔记
+        
+        Args:
+            url: 小红书笔记URL
+            
+        Returns:
+            dict: 抓取结果
+        """
+        print(f"正在抓取小红书笔记: {url}\n")
+        
+        if not self.xiaohongshu_cookie:
+            print("⚠️  未配置小红书Cookie，请在 .env 文件中设置 XIAOHONGSHU_COOKIE")
+            print("提示：复制 .env.example 为 .env 并填入你的小红书Cookie")
+            return {
+                'success': False,
+                'error': '未配置小红书Cookie',
+                'url': url
+            }
+        
+        try:
+            # 设置小红书专用Headers
+            headers = self.headers.copy()
+            headers['Cookie'] = self.xiaohongshu_cookie
+            headers['Referer'] = 'https://www.xiaohongshu.com'
+            
+            # 访问页面
+            response = requests.get(url, headers=headers, timeout=30)
+            
+            if response.status_code != 200:
+                print(f"✗ 请求失败: HTTP {response.status_code}")
+                return {
+                    'success': False,
+                    'error': f'HTTP {response.status_code}',
+                    'url': url
+                }
+            
+            # 从页面中提取初始状态数据
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # 查找script标签中的初始数据
+            initial_data = None
+            for script in soup.find_all('script'):
+                script_text = script.string or ''
+                if 'window.__INITIAL_STATE__' in script_text:
+                    # 提取JSON数据
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?})\s*</script>', script_text, re.DOTALL)
+                    if match:
+                        try:
+                            initial_data = json.loads(match.group(1))
+                            break
+                        except json.JSONDecodeError as e:
+                            print(f"JSON解析错误: {e}")
+                            continue
+            
+            if not initial_data:
+                print("✗ 无法提取页面数据，Cookie可能已失效")
+                return {
+                    'success': False,
+                    'error': '无法提取页面数据',
+                    'url': url
+                }
+            
+            # 提取笔记数据
+            note_data = initial_data.get('note', {}).get('noteDetailMap', {})
+            if not note_data:
+                print("✗ 未找到笔记数据")
+                return {
+                    'success': False,
+                    'error': '未找到笔记数据',
+                    'url': url
+                }
+            
+            # 获取第一个笔记（通常只有一个）
+            note_id = list(note_data.keys())[0]
+            note = note_data[note_id].get('note', {})
+            
+            # 提取基本信息
+            title = note.get('title', '')
+            desc = note.get('desc', '')
+            nickname = note.get('user', {}).get('nickname', '')
+            liked_count = note.get('likedCount', 0)
+            
+            # 如果没有标题，使用描述的前30个字符
+            if not title and desc:
+                title = desc[:30] + '...' if len(desc) > 30 else desc
+            
+            print(f"标题: {title}")
+            if nickname:
+                print(f"作者: {nickname}")
+            if liked_count:
+                print(f"点赞数: {liked_count}")
+            
+            # 提取图片
+            image_list = note.get('imageList', [])
+            print(f"\n找到 {len(image_list)} 张图片，开始下载...\n")
+            
+            for idx, img_info in enumerate(image_list):
+                # 获取原图URL
+                img_url = img_info.get('urlDefault') or img_info.get('url') or img_info.get('liveUrl')
+                if img_url:
+                    # 处理小红书图片URL
+                    if img_url.startswith('//'):
+                        img_url = 'https:' + img_url
+                    # 尝试获取更高质量的图片
+                    if '?' in img_url:
+                        img_url = img_url.split('?')[0]
+                    img_url += '?imageView2/2/w/1080/format/webp'
+                    
+                    self.download_image(img_url)
+            
+            print(f"\n成功下载 {len(self.image_map)} 张图片\n")
+            
+            # 构建Markdown内容
+            full_markdown = f"# {title}\n\n"
+            if nickname:
+                full_markdown += f"**作者：** {nickname}\n\n"
+            if liked_count:
+                full_markdown += f"**点赞数：** {liked_count}\n\n"
+            full_markdown += "---\n\n"
+            
+            # 添加图片
+            for img_info in image_list:
+                img_url = img_info.get('urlDefault') or img_info.get('url') or img_info.get('liveUrl')
+                if img_url:
+                    if img_url.startswith('//'):
+                        img_url = 'https:' + img_url
+                    if img_url in self.image_map:
+                        local_file = self.image_map[img_url]
+                        full_markdown += f"![图片](images/{local_file})\n\n"
+            
+            # 添加描述
+            if desc:
+                full_markdown += "## 正文\n\n"
+                full_markdown += desc + "\n\n"
+            
+            full_markdown += "---\n\n"
+            full_markdown += f"**原文链接：** {url}\n"
+            
+            # 保存文件
+            safe_title = self.sanitize_filename(title)
+            md_filename = f"{safe_title}.md"
+            md_filepath = self.output_dir / md_filename
+            
+            counter = 1
+            while md_filepath.exists():
+                md_filename = f"{safe_title}_{counter}.md"
+                md_filepath = self.output_dir / md_filename
+                counter += 1
+            
+            with open(md_filepath, 'w', encoding='utf-8') as f:
+                f.write(full_markdown)
+            
+            print(f"\n✓ 笔记已保存: {md_filepath}")
+            print(f"✓ 图片已保存到: {self.images_dir}")
+            
+            return {
+                'success': True,
+                'title': title,
+                'author': nickname,
+                'liked_count': liked_count,
+                'md_path': str(md_filepath),
+                'images_dir': str(self.images_dir),
+                'images_count': len(self.image_map),
+                'url': url
+            }
+            
+        except Exception as e:
+            error_msg = f"抓取失败: {e}"
+            print(f"\n✗ {error_msg}")
+            import traceback
+            traceback.print_exc()
+            return {
+                'success': False,
+                'error': error_msg,
+                'url': url
+            }
+    
+    def get_title(self, url):
+        """
+        仅获取文章标题
+        
+        Args:
+            url: 文章URL
+            
+        Returns:
+            str: 文章标题，失败返回 None
+        """
+        try:
+            response = requests.get(url, headers=self.headers, timeout=30)
+            response.encoding = response.apparent_encoding or 'utf-8'
+            
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # 尝试多种方式提取标题
+            title = None
+            # Open Graph标题
+            og_title = soup.find('meta', property='og:title')
+            if og_title:
+                title = og_title.get('content')
+            # Twitter标题
+            if not title:
+                twitter_title = soup.find('meta', attrs={'name': 'twitter:title'})
+                if twitter_title:
+                    title = twitter_title.get('content')
+            # 微信公众号标题
+            if not title:
+                title_tag = soup.find('h1', class_='rich_media_title')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+            # 普通h1标签
+            if not title:
+                title_tag = soup.find('h1')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+            # 页面title标签
+            if not title:
+                title_tag = soup.find('title')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+                    # 清理常见后缀
+                    title = re.split(r'[-_|]', title)[0].strip()
+            
+            return title
+            
+        except Exception as e:
+            print(f"获取标题失败: {e}", file=sys.stderr)
+            return None
+    
     def fetch(self, url):
         """
         抓取文章并保存为Markdown
@@ -424,6 +852,14 @@ class ArticleFetcher:
         Returns:
             dict: 抓取结果，包含标题、作者、保存路径等信息
         """
+        # 检查是否为知乎链接
+        if self.is_zhihu_url(url):
+            return self.fetch_zhihu_article(url)
+        
+        # 检查是否为小红书链接
+        if self.is_xiaohongshu_url(url):
+            return self.fetch_xiaohongshu_note(url)
+        
         print(f"正在抓取文章: {url}\n")
         self.base_url = url
         
@@ -602,6 +1038,9 @@ def main():
   # 基础用法（保存到脚本所在目录的output文件夹）
   python fetcher.py https://example.com/article
   
+  # 只获取文章标题（不下载内容）
+  python fetcher.py https://example.com/article --title-only
+  
   # 指定Markdown文件输出目录
   python fetcher.py https://example.com/article -o ./output
   
@@ -623,12 +1062,22 @@ def main():
     parser.add_argument('url', help='要抓取的文章URL')
     parser.add_argument('-o', '--output', help='Markdown文件输出目录（默认为脚本所在目录的output文件夹）')
     parser.add_argument('-i', '--images', help='图片保存目录（默认为输出目录下的images文件夹）')
+    parser.add_argument('-t', '--title-only', action='store_true', help='仅获取文章标题，不下载内容')
     parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.0.0')
     
     args = parser.parse_args()
     
     # 创建抓取器实例
     fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images)
+    
+    # 仅获取标题
+    if args.title_only:
+        title = fetcher.get_title(args.url)
+        if title:
+            print(title)
+            return 0
+        else:
+            return 1
     
     # 执行抓取
     result = fetcher.fetch(args.url)

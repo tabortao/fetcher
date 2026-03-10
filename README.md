@@ -42,6 +42,43 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+## 知乎文章抓取配置（可选）
+
+如果要抓取知乎专栏文章，需要配置Cookie：
+
+1. 复制配置文件模板：
+```bash
+cp .env.example .env
+```
+
+2. 获取知乎Cookie：
+   - 登录知乎网站 https://www.zhihu.com
+   - 按 F12 打开开发者工具
+   - 切换到 Network 标签
+   - 刷新页面，点击任意请求
+   - 在 Headers 中找到 Cookie 字段，复制完整内容
+
+3. 编辑 `.env` 文件，填入Cookie：
+```
+ZHIHU_COOKIE=你的知乎Cookie内容
+```
+
+## 小红书笔记抓取配置（可选）
+
+如果要抓取小红书笔记，需要配置Cookie：
+
+1. 获取小红书Cookie：
+   - 登录小红书网站 https://www.xiaohongshu.com
+   - 按 F12 打开开发者工具
+   - 切换到 Network 标签
+   - 刷新页面，点击任意请求
+   - 在 Headers 中找到 Cookie 字段，复制完整内容
+
+2. 编辑 `.env` 文件，填入Cookie：
+```
+XIAOHONGSHU_COOKIE=你的小红书Cookie内容
+```
+
 ## 使用方法
 
 ### 基础用法
@@ -49,6 +86,9 @@ pip install -r requirements.txt
 ```bash
 # 抓取文章，保存到脚本所在目录的output文件夹
 python fetcher.py https://example.com/article
+
+# 仅获取文章标题（不下载内容）
+python fetcher.py https://example.com/article --title-only
 ```
 
 ### 指定输出目录
@@ -69,6 +109,7 @@ python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 | 参数 | 说明 |
 |------|------|
 | `url` | 要抓取的文章URL（必填） |
+| `-t, --title-only` | 仅获取文章标题，不下载内容 |
 | `-o, --output` | Markdown文件输出目录（默认为脚本所在目录的output文件夹） |
 | `-i, --images` | 图片保存目录（默认为输出目录下的images文件夹） |
 
