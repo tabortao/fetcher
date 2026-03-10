@@ -37,16 +37,18 @@ load_dotenv()
 class ArticleFetcher:
     """通用网页文章抓取器"""
     
-    def __init__(self, output_dir=None, images_dir=None):
+    def __init__(self, output_dir=None, images_dir=None, date_prefix=True):
         """
         初始化抓取器
         
         Args:
             output_dir: Markdown文件输出目录，默认为脚本所在目录的output文件夹
             images_dir: 图片保存目录，默认为output_dir/images
+            date_prefix: 文件名是否包含日期前缀，默认为True
         """
         self.output_dir = Path(output_dir) if output_dir else Path(__file__).parent / 'output'
         self.images_dir = Path(images_dir) if images_dir else self.output_dir / 'images'
+        self.date_prefix = date_prefix
         self.headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
@@ -210,13 +212,14 @@ class ArticleFetcher:
             full_markdown += f"**原文链接：** {url}\n"
             
             # 保存文件
-            safe_title = self.sanitize_filename(title)
-            md_filename = f"{safe_title}.md"
+            md_filename = self.generate_md_filename(title)
             md_filepath = self.output_dir / md_filename
             
             counter = 1
             while md_filepath.exists():
-                md_filename = f"{safe_title}_{counter}.md"
+                # 处理文件名冲突
+                base_name = md_filename[:-3]  # 移除.md
+                md_filename = f"{base_name}_{counter}.md"
                 md_filepath = self.output_dir / md_filename
                 counter += 1
             
@@ -366,6 +369,25 @@ class ArticleFetcher:
         if not filename:
             filename = f"文章_{datetime.now().strftime('%Y%m%d%H%M%S')}"
         return filename
+    
+    def generate_md_filename(self, title):
+        """
+        生成Markdown文件名
+        
+        Args:
+            title: 文章标题
+            
+        Returns:
+            str: 文件名（包含.md扩展名）
+        """
+        safe_title = self.sanitize_filename(title)
+        
+        # 如果需要日期前缀
+        if self.date_prefix:
+            date_str = datetime.now().strftime('%Y%m%d')
+            return f"{date_str}_{safe_title}.md"
+        else:
+            return f"{safe_title}.md"
     
     def extract_images_from_content(self, content_div):
         """
@@ -803,13 +825,13 @@ class ArticleFetcher:
             full_markdown += f"**原文链接：** {url}\n"
             
             # 保存文件
-            safe_title = self.sanitize_filename(title)
-            md_filename = f"{safe_title}.md"
+            md_filename = self.generate_md_filename(title)
             md_filepath = self.output_dir / md_filename
             
             counter = 1
             while md_filepath.exists():
-                md_filename = f"{safe_title}_{counter}.md"
+                base_name = md_filename[:-3]
+                md_filename = f"{base_name}_{counter}.md"
                 md_filepath = self.output_dir / md_filename
                 counter += 1
             
@@ -980,11 +1002,11 @@ class ArticleFetcher:
                 full_markdown += f"**原文链接：** {url}\n"
                 
                 # 保存文件
-                safe_title = self.sanitize_filename(title)
-                md_filepath = self.output_dir / f"{safe_title}.md"
+                md_filename = self.generate_md_filename(title)
+                md_filepath = self.output_dir / md_filename
                 counter = 1
                 while md_filepath.exists():
-                    md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+                    md_filepath = self.output_dir / f"{Path(md_filename).stem}_{counter}.md"
                     counter += 1
                 
                 with open(md_filepath, 'w', encoding='utf-8') as f:
@@ -1078,11 +1100,11 @@ class ArticleFetcher:
                                 full_markdown += "---\n\n**原文链接：** " + url + "\n"
                                 
                                 # 保存文件
-                                safe_title = self.sanitize_filename(title)
-                                md_filepath = self.output_dir / f"{safe_title}.md"
+                                md_filename = self.generate_md_filename(title)
+                                md_filepath = self.output_dir / md_filename
                                 counter = 1
                                 while md_filepath.exists():
-                                    md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+                                    md_filepath = self.output_dir / f"{Path(md_filename).stem}_{counter}.md"
                                     counter += 1
                                 
                                 with open(md_filepath, 'w', encoding='utf-8') as f:
@@ -1132,11 +1154,11 @@ class ArticleFetcher:
         full_markdown = f"# {title}\n\n---\n\n{markdown_content.strip()}\n\n---\n\n**原文链接：** {url}\n"
         
         # 保存文件
-        safe_title = self.sanitize_filename(title)
-        md_filepath = self.output_dir / f"{safe_title}.md"
+        md_filename = self.generate_md_filename(title)
+        md_filepath = self.output_dir / md_filename
         counter = 1
         while md_filepath.exists():
-            md_filepath = self.output_dir / f"{safe_title}_{counter}.md"
+            md_filepath = self.output_dir / f"{Path(md_filename).stem}_{counter}.md"
             counter += 1
         
         with open(md_filepath, 'w', encoding='utf-8') as f:
@@ -1349,14 +1371,14 @@ class ArticleFetcher:
             full_markdown += f"**原文链接：** {url}\n"
             
             # 保存Markdown文件
-            safe_title = self.sanitize_filename(title)
-            md_filename = f"{safe_title}.md"
+            md_filename = self.generate_md_filename(title)
             md_filepath = self.output_dir / md_filename
             
             # 如果文件已存在，添加序号
             counter = 1
             while md_filepath.exists():
-                md_filename = f"{safe_title}_{counter}.md"
+                base_name = md_filename[:-3]
+                md_filename = f"{base_name}_{counter}.md"
                 md_filepath = self.output_dir / md_filename
                 counter += 1
             
@@ -1399,6 +1421,9 @@ def main():
   # 只获取文章标题（不下载内容）
   python fetcher.py https://example.com/article --title-only
   
+  # 文件名不包含日期前缀
+  python fetcher.py https://example.com/article --no-date-prefix
+  
   # 指定Markdown文件输出目录
   python fetcher.py https://example.com/article -o ./output
   
@@ -1414,6 +1439,7 @@ def main():
   - 下载文章中的所有图片到本地
   - 图片命名格式：时间戳_序号.扩展名（如：202603101421_001.jpg）
   - 支持多种图片格式（jpg/png/gif/webp/svg/bmp）
+  - 文件名默认包含日期前缀（如：20260310_文章标题.md）
         '''
     )
     
@@ -1421,12 +1447,14 @@ def main():
     parser.add_argument('-o', '--output', help='Markdown文件输出目录（默认为脚本所在目录的output文件夹）')
     parser.add_argument('-i', '--images', help='图片保存目录（默认为输出目录下的images文件夹）')
     parser.add_argument('-t', '--title-only', action='store_true', help='仅获取文章标题，不下载内容')
-    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.0.0')
+    parser.add_argument('--no-date-prefix', action='store_true', help='文件名不包含日期前缀（默认包含日期前缀，如：20260310_文章标题.md）')
+    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.1.0')
     
     args = parser.parse_args()
     
     # 创建抓取器实例
-    fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images)
+    date_prefix = not args.no_date_prefix  # 默认为True，除非指定--no-date-prefix
+    fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images, date_prefix=date_prefix)
     
     # 仅获取标题
     if args.title_only:

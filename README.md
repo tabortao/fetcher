@@ -11,6 +11,7 @@
 - ✅ 图片命名格式：`时间戳_序号.扩展名`（如：`202603101421_001.jpg`）
 - ✅ 支持多种图片格式（jpg/png/gif/webp/svg/bmp）
 - ✅ 支持表格、代码块、引用等Markdown元素
+- ✅ 文件名默认包含日期前缀（如：`20260310_文章标题.md`）
 
 ## 安装
 
@@ -25,9 +26,8 @@ uv venv
 # 安装依赖
 uv pip install -r requirements.txt
 
-# 安装Playwright浏览器（可选，用于备用方案）
-uv pip install playwright
-playwright install chromium
+# 安装Playwright浏览器（推荐，用于备用方案）
+uv run playwright install chromium
 ```
 
 ### 使用 pip
@@ -45,8 +45,7 @@ source .venv/bin/activate
 # 安装依赖
 pip install -r requirements.txt
 
-# 安装Playwright浏览器（可选，用于备用方案）
-pip install playwright
+# 安装Playwright浏览器（推荐，用于备用方案）
 playwright install chromium
 ```
 
@@ -97,6 +96,9 @@ python fetcher.py https://example.com/article
 
 # 仅获取文章标题（不下载内容）
 python fetcher.py https://example.com/article --title-only
+
+# 文件名不包含日期前缀（默认包含，如：20260310_文章标题.md）
+python fetcher.py https://example.com/article --no-date-prefix
 ```
 
 ### 指定输出目录
@@ -118,6 +120,7 @@ python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 |------|------|
 | `url` | 要抓取的文章URL（必填） |
 | `-t, --title-only` | 仅获取文章标题，不下载内容 |
+| `--no-date-prefix` | 文件名不包含日期前缀（默认包含，如：20260310_文章标题.md） |
 | `-o, --output` | Markdown文件输出目录（默认为脚本所在目录的output文件夹） |
 | `-i, --images` | 图片保存目录（默认为输出目录下的images文件夹） |
 
@@ -140,7 +143,7 @@ python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 
 成功下载 5 张图片
 
-✓ 文章已保存: C:\path\to\output\示例文章标题.md
+✓ 文章已保存: C:\path\to\output\20260310_示例文章标题.md
 ✓ 图片已保存到: C:\path\to\output\images
 ```
 
@@ -152,7 +155,7 @@ fetcher/
 ├── requirements.txt    # 依赖列表
 ├── README.md          # 说明文档
 └── output/            # 输出目录（默认）
-    ├── 文章标题.md    # 生成的Markdown文件
+    ├── 20260310_文章标题.md    # 生成的Markdown文件（带日期前缀）
     └── images/        # 图片目录
         ├── 202603101421_001.jpg
         ├── 202603101421_002.png
@@ -185,9 +188,3 @@ Fetcher 采用双模式抓取策略：
 2. 部分网站可能有反爬虫机制，建议适当控制抓取频率
 3. 图片下载失败时会跳过并继续处理其他内容
 4. 对于知乎和小红书，需要在 `.env` 文件中配置有效的Cookie
-
-## 注意事项
-
-1. 请遵守网站的robots.txt协议和使用条款
-2. 部分网站可能有反爬虫机制，建议适当控制抓取频率
-3. 图片下载失败时会跳过并继续处理其他内容
