@@ -1,0 +1,642 @@
+# -*- coding: utf-8 -*-
+"""
+文章抓取核心模块 - 支持通用网页抓取并转换为Markdown
+"""
+
+import requests
+from bs4 import BeautifulSoup, NavigableString
+import os
+import re
+import random
+import time
+import sys
+from datetime import datetime
+from urllib.parse import urlparse, urljoin
+from pathlib import Path
+import mimetypes
+
+# 修复Windows终端编码问题
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+
+
+class ArticleFetcher:
+    """通用网页文章抓取器"""
+    
+    def __init__(self, output_dir=None, images_dir=None):
+        """
+        初始化抓取器
+        
+        Args:
+            output_dir: Markdown文件输出目录，默认为脚本所在目录的output文件夹
+            images_dir: 图片保存目录，默认为output_dir/images
+        """
+        self.output_dir = Path(output_dir) if output_dir else Path(__file__).parent / 'output'
+        self.images_dir = Path(images_dir) if images_dir else self.output_dir / 'images'
+        self.headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        }
+        
+        # 确保目录存在
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)
+        
+        # 图片计数器
+        self.image_counter = 0
+        # 图片映射表（原始URL -> 本地文件名）
+        self.image_map = {}
+        # 当前页面的基础URL
+        self.base_url = None
+    
+    def get_image_extension(self, url, content_type=None):
+        """
+        根据URL或Content-Type获取图片扩展名
+        
+        Args:
+            url: 图片URL
+            content_type: HTTP响应的Content-Type
+            
+        Returns:
+            str: 扩展名（包含点，如 .jpg）
+        """
+        # 常见图片扩展名映射
+        ext_map = {
+            'image/jpeg': '.jpg',
+            'image/jpg': '.jpg',
+            'image/png': '.png',
+            'image/gif': '.gif',
+            'image/webp': '.webp',
+            'image/svg+xml': '.svg',
+            'image/bmp': '.bmp',
+        }
+        
+        # 优先使用Content-Type
+        if content_type and content_type in ext_map:
+            return ext_map[content_type]
+        
+        # 从URL中提取扩展名
+        parsed = urlparse(url)
+        path = parsed.path.lower()
+        for ext in ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp']:
+            if path.endswith(ext):
+                return ext if ext != '.jpeg' else '.jpg'
+        
+        # 默认使用jpg
+        return '.jpg'
+    
+    def generate_image_filename(self, url='', content_type=None):
+        """
+        生成图片文件名：时间戳_序号.扩展名
+        
+        Args:
+            url: 图片URL（用于判断扩展名）
+            content_type: HTTP响应的Content-Type
+            
+        Returns:
+            str: 文件名
+        """
+        self.image_counter += 1
+        timestamp = datetime.now().strftime('%Y%m%d%H%M')
+        ext = self.get_image_extension(url, content_type)
+        return f"{timestamp}_{self.image_counter:03d}{ext}"
+    
+    def download_image(self, img_url):
+        """
+        下载图片到本地
+        
+        Args:
+            img_url: 图片URL
+            
+        Returns:
+            str: 本地文件名，失败返回 None
+        """
+        # 检查是否已下载
+        if img_url in self.image_map:
+            return self.image_map[img_url]
+        
+        # 处理相对URL
+        if self.base_url and not img_url.startswith('http'):
+            img_url = urljoin(self.base_url, img_url)
+        
+        try:
+            filename = self.generate_image_filename(img_url)
+            filepath = self.images_dir / filename
+            
+            # 下载图片
+            response = requests.get(img_url, headers=self.headers, timeout=30)
+            content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
+            
+            # 根据实际Content-Type更新扩展名
+            actual_ext = self.get_image_extension(img_url, content_type)
+            if actual_ext != Path(filename).suffix:
+                filename = Path(filename).stem + actual_ext
+                filepath = self.images_dir / filename
+            
+            if response.status_code == 200:
+                with open(filepath, 'wb') as f:
+                    f.write(response.content)
+                
+                # 保存映射
+                self.image_map[img_url] = filename
+                print(f"  ✓ 下载图片 {self.image_counter}: {filename}")
+                time.sleep(0.2)  # 避免请求过快
+                return filename
+            else:
+                print(f"  ✗ 下载失败: HTTP {response.status_code}")
+                return None
+                
+        except Exception as e:
+            print(f"  ✗ 下载图片失败: {e}")
+            return None
+    
+    def sanitize_filename(self, filename):
+        """
+        清理文件名，移除非法字符
+        
+        Args:
+            filename: 原始文件名
+            
+        Returns:
+            str: 清理后的文件名
+        """
+        # 移除Windows文件名非法字符
+        illegal_chars = r'[<>:"/\\|?*]'
+        filename = re.sub(illegal_chars, '', filename)
+        # 移除首尾空格和点
+        filename = filename.strip('. ')
+        # 限制长度
+        if len(filename) > 100:
+            filename = filename[:100]
+        # 如果为空，使用默认名称
+        if not filename:
+            filename = f"文章_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        return filename
+    
+    def extract_images_from_content(self, content_div):
+        """
+        从内容中提取并下载所有图片
+        
+        Args:
+            content_div: BeautifulSoup 元素对象
+            
+        Returns:
+            dict: 图片URL到本地文件名的映射
+        """
+        if not content_div:
+            return {}
+        
+        # 查找所有图片
+        all_images = content_div.find_all('img')
+        print(f"\n找到 {len(all_images)} 张图片，开始下载...\n")
+        
+        for img in all_images:
+            # 尝试多个可能的图片属性
+            img_url = (img.get('data-src') or img.get('src') or 
+                      img.get('data-original') or img.get('data-url'))
+            
+            if img_url:
+                # 处理data:image格式的base64图片
+                if img_url.startswith('data:image'):
+                    continue
+                
+                # 确保是有效的URL
+                if img_url.startswith('//'):
+                    img_url = 'https:' + img_url
+                elif not img_url.startswith('http') and self.base_url:
+                    img_url = urljoin(self.base_url, img_url)
+                
+                if img_url.startswith('http'):
+                    self.download_image(img_url)
+        
+        print(f"\n成功下载 {len(self.image_map)} 张图片\n")
+        return self.image_map
+    
+    def parse_content_to_markdown(self, content_div, depth=0):
+        """
+        将HTML内容转换为Markdown格式（递归处理）
+        
+        Args:
+            content_div: BeautifulSoup 元素对象
+            depth: 当前递归深度
+            
+        Returns:
+            str: Markdown格式的内容
+        """
+        if not content_div:
+            return ""
+        
+        markdown_lines = []
+        
+        for element in content_div.children:
+            if isinstance(element, NavigableString):
+                text = str(element).strip()
+                if text:
+                    # 清理特殊空白字符
+                    text = text.replace('\xa0', ' ').replace('\u3000', ' ')
+                    markdown_lines.append(text)
+                continue
+            
+            if element.name is None:
+                continue
+                
+            # 段落
+            if element.name == 'p':
+                text = self.parse_content_to_markdown(element, depth + 1).strip()
+                if text:
+                    markdown_lines.append('\n' + text + '\n')
+            
+            # 标题
+            elif element.name in ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']:
+                text = element.get_text().strip()
+                if text:
+                    level = int(element.name[1])
+                    markdown_lines.append(f"\n{'#' * level} {text}\n")
+            
+            # 图片
+            elif element.name == 'img':
+                img_url = (element.get('data-src') or element.get('src') or 
+                          element.get('data-original') or element.get('data-url'))
+                alt_text = element.get('alt', '图片')
+                
+                if img_url:
+                    # 处理相对URL
+                    if img_url.startswith('//'):
+                        img_url = 'https:' + img_url
+                    elif not img_url.startswith('http') and self.base_url:
+                        img_url = urljoin(self.base_url, img_url)
+                    
+                    if img_url in self.image_map:
+                        local_file = self.image_map[img_url]
+                        markdown_lines.append(f"\n![{alt_text}](images/{local_file})\n")
+                    elif img_url.startswith('http'):
+                        markdown_lines.append(f"\n![{alt_text}]({img_url})\n")
+            
+            # 链接
+            elif element.name == 'a':
+                text = element.get_text().strip()
+                href = element.get('href', '')
+                if href and not href.startswith('http') and self.base_url:
+                    href = urljoin(self.base_url, href)
+                if text and href:
+                    markdown_lines.append(f"[{text}]({href})")
+                elif text:
+                    markdown_lines.append(text)
+            
+            # 引用块
+            elif element.name == 'blockquote':
+                text = self.parse_content_to_markdown(element, depth + 1).strip()
+                if text:
+                    lines = text.split('\n')
+                    markdown_lines.append('\n')
+                    for line in lines:
+                        if line.strip():
+                            markdown_lines.append(f"> {line.strip()}\n")
+                    markdown_lines.append('\n')
+            
+            # 无序列表
+            elif element.name == 'ul':
+                items = element.find_all('li', recursive=False)
+                for item in items:
+                    text = self.parse_content_to_markdown(item, depth + 1).strip()
+                    if text:
+                        markdown_lines.append(f"- {text}\n")
+                markdown_lines.append('\n')
+            
+            # 有序列表
+            elif element.name == 'ol':
+                items = element.find_all('li', recursive=False)
+                for i, item in enumerate(items, 1):
+                    text = self.parse_content_to_markdown(item, depth + 1).strip()
+                    if text:
+                        markdown_lines.append(f"{i}. {text}\n")
+                markdown_lines.append('\n')
+            
+            # 代码块
+            elif element.name == 'pre':
+                code = element.find('code')
+                if code:
+                    text = code.get_text()
+                    # 尝试获取语言
+                    lang = ''
+                    classes = code.get('class', [])
+                    for cls in classes:
+                        if cls.startswith('language-'):
+                            lang = cls[9:]
+                            break
+                    markdown_lines.append(f"\n```{lang}\n{text}\n```\n")
+                else:
+                    text = element.get_text()
+                    markdown_lines.append(f"\n```\n{text}\n```\n")
+            
+            # 行内代码
+            elif element.name == 'code':
+                # 如果父元素不是pre，则为行内代码
+                if not element.find_parent('pre'):
+                    text = element.get_text()
+                    markdown_lines.append(f"`{text}`")
+                else:
+                    markdown_lines.append(element.get_text())
+            
+            # 强调
+            elif element.name in ['strong', 'b']:
+                text = element.get_text().strip()
+                if text:
+                    markdown_lines.append(f"**{text}**")
+            
+            # 斜体
+            elif element.name in ['em', 'i']:
+                text = element.get_text().strip()
+                if text:
+                    markdown_lines.append(f"*{text}*")
+            
+            # 删除线
+            elif element.name in ['del', 's']:
+                text = element.get_text().strip()
+                if text:
+                    markdown_lines.append(f"~~{text}~~")
+            
+            # 分隔线
+            elif element.name == 'hr':
+                markdown_lines.append("\n---\n")
+            
+            # 表格
+            elif element.name == 'table':
+                table_md = self.convert_table_to_markdown(element)
+                if table_md:
+                    markdown_lines.append('\n' + table_md + '\n')
+            
+            # 其他块级元素（div, section, article等）
+            elif element.name in ['div', 'section', 'article', 'main', 'aside', 'span']:
+                text = self.parse_content_to_markdown(element, depth + 1)
+                if text.strip():
+                    markdown_lines.append(text)
+            
+            # br标签
+            elif element.name == 'br':
+                markdown_lines.append('\n')
+        
+        return ''.join(markdown_lines)
+    
+    def convert_table_to_markdown(self, table):
+        """
+        将HTML表格转换为Markdown格式
+        
+        Args:
+            table: BeautifulSoup表格元素
+            
+        Returns:
+            str: Markdown格式的表格
+        """
+        rows = table.find_all('tr')
+        if not rows:
+            return ""
+        
+        md_rows = []
+        header_done = False
+        
+        for i, row in enumerate(rows):
+            cells = row.find_all(['th', 'td'])
+            if not cells:
+                continue
+            
+            cell_texts = [cell.get_text().strip().replace('|', '\\|') for cell in cells]
+            md_row = '| ' + ' | '.join(cell_texts) + ' |'
+            md_rows.append(md_row)
+            
+            # 第一行（表头）后添加分隔线
+            if not header_done and (row.find('th') or i == 0):
+                separator = '| ' + ' | '.join(['---'] * len(cells)) + ' |'
+                md_rows.append(separator)
+                header_done = True
+        
+        return '\n'.join(md_rows)
+    
+    def fetch(self, url):
+        """
+        抓取文章并保存为Markdown
+        
+        Args:
+            url: 文章URL
+            
+        Returns:
+            dict: 抓取结果，包含标题、作者、保存路径等信息
+        """
+        print(f"正在抓取文章: {url}\n")
+        self.base_url = url
+        
+        try:
+            # 获取文章内容
+            response = requests.get(url, headers=self.headers, timeout=30)
+            response.encoding = response.apparent_encoding or 'utf-8'
+            
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # 尝试多种方式提取标题
+            title = None
+            # Open Graph标题
+            og_title = soup.find('meta', property='og:title')
+            if og_title:
+                title = og_title.get('content')
+            # Twitter标题
+            if not title:
+                twitter_title = soup.find('meta', attrs={'name': 'twitter:title'})
+                if twitter_title:
+                    title = twitter_title.get('content')
+            # 微信公众号标题
+            if not title:
+                title_tag = soup.find('h1', class_='rich_media_title')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+            # 普通h1标签
+            if not title:
+                title_tag = soup.find('h1')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+            # 页面title标签
+            if not title:
+                title_tag = soup.find('title')
+                if title_tag:
+                    title = title_tag.get_text().strip()
+                    # 清理常见后缀
+                    title = re.split(r'[-_|]', title)[0].strip()
+            
+            title = title or '未知标题'
+            print(f"标题: {title}")
+            
+            # 尝试提取作者
+            author = None
+            # 微信公众号作者
+            author_tag = soup.find('a', id='js_name')
+            if author_tag:
+                author = author_tag.get_text().strip()
+            # meta author
+            if not author:
+                author_meta = soup.find('meta', attrs={'name': 'author'})
+                if author_meta:
+                    author = author_meta.get('content')
+            if author:
+                print(f"作者: {author}")
+            
+            # 尝试提取发布时间
+            publish_time = None
+            # 微信公众号时间
+            time_tag = soup.find('em', id='publish_time')
+            if time_tag:
+                publish_time = time_tag.get_text().strip()
+            # meta时间
+            if not publish_time:
+                time_meta = soup.find('meta', property='article:published_time')
+                if time_meta:
+                    publish_time = time_meta.get('content')
+            # time标签
+            if not publish_time:
+                time_tag = soup.find('time')
+                if time_tag:
+                    publish_time = time_tag.get('datetime') or time_tag.get_text().strip()
+            if publish_time:
+                print(f"发布时间: {publish_time}")
+            
+            # 尝试多种方式提取正文内容
+            content_div = None
+            
+            # 微信公众号内容
+            content_div = soup.find('div', id='js_content')
+            
+            # 其他常见的内容容器
+            if not content_div:
+                content_selectors = [
+                    'article',
+                    '[class*="content"]',
+                    '[class*="article"]',
+                    '[class*="post"]',
+                    '[class*="entry"]',
+                    'main',
+                    '#content',
+                    '#article',
+                    '#main',
+                ]
+                for selector in content_selectors:
+                    content_div = soup.select_one(selector)
+                    if content_div:
+                        break
+            
+            # 最后尝试body
+            if not content_div:
+                content_div = soup.find('body')
+            
+            if not content_div:
+                raise ValueError("无法提取文章内容")
+            
+            # 移除不需要的元素
+            for tag in content_div.find_all(['script', 'style', 'nav', 'footer', 'iframe', 'noscript']):
+                tag.decompose()
+            
+            # 下载所有图片
+            self.extract_images_from_content(content_div)
+            
+            # 转换内容为Markdown
+            markdown_content = self.parse_content_to_markdown(content_div)
+            
+            # 构建完整的Markdown文档
+            full_markdown = f"# {title}\n\n"
+            if author:
+                full_markdown += f"**作者：** {author}\n\n"
+            if publish_time:
+                full_markdown += f"**发布时间：** {publish_time}\n\n"
+            full_markdown += "---\n\n"
+            full_markdown += markdown_content.strip()
+            full_markdown += "\n\n---\n\n"
+            full_markdown += f"**原文链接：** {url}\n"
+            
+            # 保存Markdown文件
+            safe_title = self.sanitize_filename(title)
+            md_filename = f"{safe_title}.md"
+            md_filepath = self.output_dir / md_filename
+            
+            # 如果文件已存在，添加序号
+            counter = 1
+            while md_filepath.exists():
+                md_filename = f"{safe_title}_{counter}.md"
+                md_filepath = self.output_dir / md_filename
+                counter += 1
+            
+            with open(md_filepath, 'w', encoding='utf-8') as f:
+                f.write(full_markdown)
+            
+            print(f"\n✓ 文章已保存: {md_filepath}")
+            print(f"✓ 图片已保存到: {self.images_dir}")
+            
+            return {
+                'success': True,
+                'title': title,
+                'author': author,
+                'publish_time': publish_time,
+                'md_path': str(md_filepath),
+                'images_dir': str(self.images_dir),
+                'images_count': len(self.image_map),
+                'url': url
+            }
+            
+        except Exception as e:
+            error_msg = f"抓取失败: {e}"
+            print(f"\n✗ {error_msg}")
+            return {
+                'success': False,
+                'error': error_msg,
+                'url': url
+            }
+
+
+def main():
+    """命令行入口函数"""
+    import argparse
+    
+    parser = argparse.ArgumentParser(
+        description='网页文章爬取工具 - 将文章转换为Markdown并下载图片',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''
+使用示例:
+  # 基础用法（保存到脚本所在目录的output文件夹）
+  python fetcher.py https://example.com/article
+  
+  # 指定Markdown文件输出目录
+  python fetcher.py https://example.com/article -o ./output
+  
+  # 指定图片保存目录
+  python fetcher.py https://example.com/article -i ./images
+  
+  # 同时指定输出目录和图片目录
+  python fetcher.py https://example.com/article -o ./output -i ./images
+
+功能说明:
+  - 自动识别网页类型，提取标题、作者、发布时间
+  - 将HTML内容转换为Markdown格式
+  - 下载文章中的所有图片到本地
+  - 图片命名格式：时间戳_序号.扩展名（如：202603101421_001.jpg）
+  - 支持多种图片格式（jpg/png/gif/webp/svg/bmp）
+        '''
+    )
+    
+    parser.add_argument('url', help='要抓取的文章URL')
+    parser.add_argument('-o', '--output', help='Markdown文件输出目录（默认为脚本所在目录的output文件夹）')
+    parser.add_argument('-i', '--images', help='图片保存目录（默认为输出目录下的images文件夹）')
+    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.0.0')
+    
+    args = parser.parse_args()
+    
+    # 创建抓取器实例
+    fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images)
+    
+    # 执行抓取
+    result = fetcher.fetch(args.url)
+    
+    # 返回退出码
+    return 0 if result['success'] else 1
+
+
+if __name__ == '__main__':
+    import sys
+    sys.exit(main())
