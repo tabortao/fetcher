@@ -320,8 +320,17 @@ class ArticleFetcher:
             filename = self.generate_image_filename(img_url)
             filepath = self.images_dir / filename
             
+            # 构建更完整的headers，添加Referer
+            headers = self.headers.copy()
+            if self.base_url:
+                headers['Referer'] = self.base_url
+            headers['Accept'] = 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+            headers['Sec-Fetch-Dest'] = 'image'
+            headers['Sec-Fetch-Mode'] = 'no-cors'
+            headers['Sec-Fetch-Site'] = 'cross-site'
+            
             # 下载图片
-            response = requests.get(img_url, headers=self.headers, timeout=30)
+            response = requests.get(img_url, headers=headers, timeout=30)
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
             
             # 根据实际Content-Type更新扩展名
@@ -334,8 +343,12 @@ class ArticleFetcher:
                 with open(filepath, 'wb') as f:
                     f.write(response.content)
                 
-                # 保存映射
+                # 保存映射 - 同时保存原始URL和不带查询参数的URL
                 self.image_map[img_url] = filename
+                # 保存不带查询参数的URL作为备用键
+                if '?' in img_url:
+                    base_url = img_url.split('?')[0]
+                    self.image_map[base_url] = filename
                 print(f"  ✓ 下载图片 {self.image_counter}: {filename}")
                 time.sleep(0.2)  # 避免请求过快
                 return filename
@@ -458,20 +471,29 @@ class ArticleFetcher:
                 
             # 段落
             if element.name == 'p':
-                # 对于p标签，直接提取文本内容（包括span等子标签）
-                # 不再递归调用，避免处理复杂嵌套时丢失内容
-                text = element.get_text().strip()
-                # 清理特殊空白字符
-                text = text.replace('\xa0', ' ').replace('\u3000', ' ')
-                if text:
-                    # 检查是否需要加粗（微信公众号可能用<b>或<strong>包裹整个段落）
-                    if element.find('b') or element.find('strong'):
-                        # 检查是否整个段落都被加粗
-                        children_text = ''.join([child.get_text() if hasattr(child, 'get_text') else str(child) for child in element.children])
-                        if children_text.strip() == text:
-                            # 整个段落都被加粗
-                            text = f"**{text}**"
-                    markdown_lines.append('\n' + text + '\n')
+                # 检查段落是否包含图片或其他需要递归处理的元素
+                has_images = element.find('img') is not None
+                has_figures = element.find('figure') is not None
+                
+                if has_images or has_figures:
+                    # 包含图片的段落，递归处理
+                    text = self.parse_content_to_markdown(element, depth + 1)
+                    if text.strip():
+                        markdown_lines.append(text)
+                else:
+                    # 不包含图片的段落，提取文本内容
+                    text = element.get_text().strip()
+                    # 清理特殊空白字符
+                    text = text.replace('\xa0', ' ').replace('\u3000', ' ')
+                    if text:
+                        # 检查是否需要加粗（微信公众号可能用<b>或<strong>包裹整个段落）
+                        if element.find('b') or element.find('strong'):
+                            # 检查是否整个段落都被加粗
+                            children_text = ''.join([child.get_text() if hasattr(child, 'get_text') else str(child) for child in element.children])
+                            if children_text.strip() == text:
+                                # 整个段落都被加粗
+                                text = f"**{text}**"
+                        markdown_lines.append('\n' + text + '\n')
             
             # 标题
             elif element.name in ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']:
@@ -595,6 +617,12 @@ class ArticleFetcher:
             
             # 其他块级元素（div, section, article等）
             elif element.name in ['div', 'section', 'article', 'main', 'aside', 'span']:
+                text = self.parse_content_to_markdown(element, depth + 1)
+                if text.strip():
+                    markdown_lines.append(text)
+            
+            # 图片容器（figure标签）
+            elif element.name == 'figure':
                 text = self.parse_content_to_markdown(element, depth + 1)
                 if text.strip():
                     markdown_lines.append(text)
