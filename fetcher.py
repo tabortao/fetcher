@@ -16,6 +16,8 @@ from urllib.parse import urlparse, urljoin
 from pathlib import Path
 import mimetypes
 from dotenv import load_dotenv
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
 # 修复Windows终端编码问题
 if sys.platform == 'win32':
@@ -65,6 +67,13 @@ class ArticleFetcher:
         self.image_map = {}
         # 当前页面的基础URL
         self.base_url = None
+        
+        # 创建线程锁，确保线程安全
+        self.lock = threading.Lock()
+        
+        # 创建requests会话对象，重用连接
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
         
         # 加载Cookie
         self.zhihu_cookie = os.getenv('ZHIHU_COOKIE', '')
@@ -293,10 +302,12 @@ class ArticleFetcher:
         Returns:
             str: 文件名
         """
-        self.image_counter += 1
+        with self.lock:
+            self.image_counter += 1
+            counter = self.image_counter
         timestamp = datetime.now().strftime('%Y%m%d%H%M')
         ext = self.get_image_extension(url, content_type)
-        return f"{timestamp}_{self.image_counter:03d}{ext}"
+        return f"{timestamp}_{counter:03d}{ext}"
     
     def download_image(self, img_url):
         """
@@ -330,7 +341,7 @@ class ArticleFetcher:
             headers['Sec-Fetch-Site'] = 'cross-site'
             
             # 下载图片
-            response = requests.get(img_url, headers=headers, timeout=30)
+            response = self.session.get(img_url, headers=headers, timeout=30)
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
             
             # 根据实际Content-Type更新扩展名
@@ -344,13 +355,14 @@ class ArticleFetcher:
                     f.write(response.content)
                 
                 # 保存映射 - 同时保存原始URL和不带查询参数的URL
-                self.image_map[img_url] = filename
-                # 保存不带查询参数的URL作为备用键
-                if '?' in img_url:
-                    base_url = img_url.split('?')[0]
-                    self.image_map[base_url] = filename
+                with self.lock:
+                    # 保存不带查询参数的URL作为备用键
+                    if '?' in img_url:
+                        base_url = img_url.split('?')[0]
+                        self.image_map[base_url] = filename
+                    self.image_map[img_url] = filename
                 print(f"  ✓ 下载图片 {self.image_counter}: {filename}")
-                time.sleep(0.2)  # 避免请求过快
+                # 移除延迟，提高下载速度
                 return filename
             else:
                 print(f"  ✗ 下载失败: HTTP {response.status_code}")
@@ -419,6 +431,8 @@ class ArticleFetcher:
         all_images = content_div.find_all('img')
         print(f"\n找到 {len(all_images)} 张图片，开始下载...\n")
         
+        # 收集所有有效的图片URL
+        image_urls = []
         for img in all_images:
             # 尝试多个可能的图片属性
             img_url = (img.get('data-src') or img.get('src') or 
@@ -436,7 +450,22 @@ class ArticleFetcher:
                     img_url = urljoin(self.base_url, img_url)
                 
                 if img_url.startswith('http'):
-                    self.download_image(img_url)
+                    image_urls.append(img_url)
+        
+        # 使用多线程并发下载图片
+        max_workers = min(10, len(image_urls))  # 最多10个线程
+        if image_urls:
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                # 提交所有下载任务
+                future_to_url = {executor.submit(self.download_image, url): url for url in image_urls}
+                
+                # 等待所有任务完成
+                for future in as_completed(future_to_url):
+                    url = future_to_url[future]
+                    try:
+                        future.result()
+                    except Exception as e:
+                        print(f"  ✗ 下载图片失败 ({url}): {e}")
         
         print(f"\n成功下载 {len(self.image_map)} 张图片\n")
         return self.image_map
