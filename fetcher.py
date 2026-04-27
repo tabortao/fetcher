@@ -1257,19 +1257,32 @@ class ArticleFetcher:
     def get_title(self, url):
         """
         仅获取文章标题
-        
+
         Args:
             url: 文章URL
-            
+
         Returns:
             str: 文章标题，失败返回 None
         """
         try:
+            # 检查是否为知乎链接，使用知乎专用逻辑
+            if self.is_zhihu_url(url):
+                return self._get_zhihu_title(url)
+
+            # 检查是否为小红书链接
+            if self.is_xiaohongshu_url(url):
+                return self._get_xiaohongshu_title(url)
+
+            # 检查是否为今日头条链接
+            if self.is_toutiao_url(url):
+                return self._get_toutiao_title(url)
+
+            # 通用标题提取逻辑
             response = requests.get(url, headers=self.headers, timeout=30)
             response.encoding = response.apparent_encoding or 'utf-8'
-            
+
             soup = BeautifulSoup(response.text, 'html.parser')
-            
+
             # 尝试多种方式提取标题
             title = None
             # Open Graph标题
@@ -1298,13 +1311,150 @@ class ArticleFetcher:
                     title = title_tag.get_text().strip()
                     # 清理常见后缀
                     title = re.split(r'[-_|]', title)[0].strip()
-            
+
             return title
-            
+
         except Exception as e:
             print(f"获取标题失败: {e}", file=sys.stderr)
             return None
-    
+
+    def _get_zhihu_title(self, url):
+        """
+        获取知乎文章标题（专用方法）
+
+        Args:
+            url: 知乎文章URL
+
+        Returns:
+            str: 文章标题，失败返回 None
+        """
+        try:
+            # 设置知乎专用Headers
+            headers = self.headers.copy()
+            if self.zhihu_cookie:
+                headers['Cookie'] = self.zhihu_cookie
+                headers['Referer'] = 'https://www.zhihu.com'
+                headers['x-requested-with'] = 'fetch'
+
+            # 访问页面
+            response = requests.get(url, headers=headers, timeout=30)
+
+            if response.status_code != 200:
+                print(f"请求失败: HTTP {response.status_code}")
+                return None
+
+            soup = BeautifulSoup(response.text, 'html.parser')
+
+            # 尝试从初始状态数据中提取
+            for script in soup.find_all('script'):
+                script_text = script.string or ''
+                if 'window.__INITIAL_STATE__' in script_text:
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
+                    if match:
+                        try:
+                            initial_data = json.loads(match.group(1))
+                            article_data = initial_data.get('article', {})
+                            title = article_data.get('title')
+                            if title:
+                                return title
+                        except json.JSONDecodeError:
+                            pass
+
+            # 如果初始数据提取失败，尝试从meta标签获取
+            title_meta = soup.find('meta', property='og:title')
+            if title_meta:
+                title = title_meta.get('content')
+                if title:
+                    return title
+
+            # 尝试从页面标题中提取
+            title_tag = soup.find('title')
+            if title_tag:
+                title_text = title_tag.get_text().strip()
+                # 清理知乎标题格式
+                if ' - 知乎' in title_text:
+                    title = title_text.replace(' - 知乎', '')
+                    return title.strip()
+
+            return None
+
+        except Exception as e:
+            print(f"获取知乎标题失败: {e}", file=sys.stderr)
+            return None
+
+    def _get_xiaohongshu_title(self, url):
+        """
+        获取小红书笔记标题（专用方法）
+
+        Args:
+            url: 小红书笔记URL
+
+        Returns:
+            str: 笔记标题，失败返回 None
+        """
+        try:
+            response = requests.get(url, headers=self.headers, timeout=30)
+            response.encoding = response.apparent_encoding or 'utf-8'
+
+            soup = BeautifulSoup(response.text, 'html.parser')
+
+            # 尝试从meta标签获取标题
+            title_meta = soup.find('meta', property='og:title')
+            if title_meta:
+                title = title_meta.get('content')
+                if title:
+                    return title
+
+            # 尝试从页面标题获取
+            title_tag = soup.find('title')
+            if title_tag:
+                title_text = title_tag.get_text().strip()
+                # 清理小红书标题格式
+                if ' - 小红书' in title_text:
+                    title = title_text.replace(' - 小红书', '')
+                    return title.strip()
+
+            return None
+
+        except Exception as e:
+            print(f"获取小红书标题失败: {e}", file=sys.stderr)
+            return None
+
+    def _get_toutiao_title(self, url):
+        """
+        获取今日头条文章标题（专用方法）
+
+        Args:
+            url: 今日头条文章URL
+
+        Returns:
+            str: 文章标题，失败返回 None
+        """
+        try:
+            response = requests.get(url, headers=self.headers, timeout=30)
+            response.encoding = response.apparent_encoding or 'utf-8'
+
+            soup = BeautifulSoup(response.text, 'html.parser')
+
+            # 尝试从meta标签获取标题
+            title_meta = soup.find('meta', property='og:title')
+            if title_meta:
+                title = title_meta.get('content')
+                if title:
+                    return title
+
+            # 尝试从页面标题获取
+            title_tag = soup.find('title')
+            if title_tag:
+                title_text = title_tag.get_text().strip()
+                return title_text
+
+            return None
+
+        except Exception as e:
+            print(f"获取今日头条标题失败: {e}", file=sys.stderr)
+            return None
+
     def fetch(self, url):
         """
         抓取文章并保存为Markdown
