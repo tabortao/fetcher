@@ -87,6 +87,10 @@ class ArticleFetcher:
         """判断是否为小红书URL"""
         return 'xiaohongshu.com' in url or 'xhslink.com' in url
     
+    def is_toutiao_url(self, url):
+        """判断是否为今日头条URL"""
+        return 'toutiao.com' in url
+    
     def fetch_zhihu_article(self, url):
         """
         抓取知乎专栏文章
@@ -326,6 +330,10 @@ class ArticleFetcher:
         # 处理相对URL
         if self.base_url and not img_url.startswith('http'):
             img_url = urljoin(self.base_url, img_url)
+        
+        # 处理data:image格式的base64图片
+        if img_url.startswith('data:image'):
+            return None
         
         try:
             filename = self.generate_image_filename(img_url)
@@ -915,6 +923,21 @@ class ArticleFetcher:
             # 尝试Playwright备用方案
             return self.fetch_with_playwright(url, 'xiaohongshu')
     
+    def fetch_toutiao_article(self, url):
+        """
+        抓取今日头条文章
+        
+        Args:
+            url: 今日头条文章URL
+            
+        Returns:
+            dict: 抓取结果
+        """
+        print(f"正在抓取今日头条文章: {url}\n")
+        
+        # 直接使用Playwright备用方案，因为今日头条使用了大量JavaScript
+        return self.fetch_with_playwright(url, 'toutiao')
+    
     def fetch_with_playwright(self, url, site_type='general'):
         """
         使用Playwright模拟浏览器抓取（备用方案）
@@ -1300,6 +1323,10 @@ class ArticleFetcher:
         if self.is_xiaohongshu_url(url):
             return self.fetch_xiaohongshu_note(url)
         
+        # 检查是否为今日头条链接
+        if self.is_toutiao_url(url):
+            return self.fetch_toutiao_article(url)
+        
         print(f"正在抓取文章: {url}\n")
         self.base_url = url
         
@@ -1466,6 +1493,7 @@ class ArticleFetcher:
 def main():
     """命令行入口函数"""
     import argparse
+    import time
     
     parser = argparse.ArgumentParser(
         description='网页文章爬取工具 - 将文章转换为Markdown并下载图片',
@@ -1509,6 +1537,9 @@ def main():
     
     args = parser.parse_args()
     
+    # 记录开始时间
+    start_time = time.time()
+    
     # 创建抓取器实例
     date_prefix = not args.no_date_prefix  # 默认为True，除非指定--no-date-prefix
     fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images, date_prefix=date_prefix)
@@ -1518,12 +1549,19 @@ def main():
         title = fetcher.get_title(args.url)
         if title:
             print(title)
-            return 0
         else:
-            return 1
+            print("无法获取文章标题")
+        # 计算耗时
+        elapsed_time = time.time() - start_time
+        print(f"\n耗时: {elapsed_time:.2f} 秒")
+        return 0 if title else 1
     
     # 执行抓取
     result = fetcher.fetch(args.url)
+    
+    # 计算耗时
+    elapsed_time = time.time() - start_time
+    print(f"\n耗时: {elapsed_time:.2f} 秒")
     
     # 返回退出码
     return 0 if result['success'] else 1
