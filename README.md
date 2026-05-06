@@ -90,7 +90,7 @@ python fetcher.py https://example.com/article
 python fetcher.py https://example.com/article --title-only
 
 # 文件名不包含日期前缀（默认包含，如：20260310_文章标题.md）
-python fetcher.py https://example.com/article --no-date-prefix
+python fetcher.py https://example.com/article --no-date-prefix 
 ```
 
 ### 指定输出目录

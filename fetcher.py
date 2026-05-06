@@ -213,14 +213,19 @@ class ArticleFetcher:
             # 转换为Markdown
             markdown_content = self.parse_content_to_markdown(article_div)
             
-            # 构建完整Markdown
-            full_markdown = f"# {title}\n\n"
+            # 构建YAML front matter
+            yaml_front_matter = "---\n"
+            yaml_front_matter += f"title: \"{title}\"\n"
             if author:
-                full_markdown += f"**作者：** {author}\n\n"
+                yaml_front_matter += f"author: \"{author}\"\n"
             if publish_time:
-                full_markdown += f"**发布时间：** {publish_time}\n\n"
-            full_markdown += "---\n\n"
-            full_markdown += markdown_content.strip()
+                yaml_front_matter += f"date: \"{publish_time}\"\n"
+            yaml_front_matter += f"url: \"{url}\"\n"
+            yaml_front_matter += "---\n\n"
+
+            # 构建完整Markdown
+            full_markdown = yaml_front_matter
+            full_markdown += "\n" + markdown_content.strip()
             full_markdown += "\n\n---\n\n"
             full_markdown += f"**原文链接：** {url}\n"
             
@@ -858,13 +863,18 @@ class ArticleFetcher:
             
             print(f"\n成功下载 {len(self.image_map)} 张图片\n")
             
-            # 构建Markdown内容
-            full_markdown = f"# {title}\n\n"
+            # 构建YAML front matter
+            yaml_front_matter = "---\n"
+            yaml_front_matter += f"title: \"{title}\"\n"
             if nickname:
-                full_markdown += f"**作者：** {nickname}\n\n"
+                yaml_front_matter += f"author: \"{nickname}\"\n"
             if liked_count:
-                full_markdown += f"**点赞数：** {liked_count}\n\n"
-            full_markdown += "---\n\n"
+                yaml_front_matter += f"likes: \"{liked_count}\"\n"
+            yaml_front_matter += f"url: \"{url}\"\n"
+            yaml_front_matter += "---\n\n"
+
+            # 构建Markdown内容
+            full_markdown = yaml_front_matter
             
             # 添加图片
             for img_info in image_list:
@@ -1071,14 +1081,19 @@ class ArticleFetcher:
                 # 转换Markdown
                 markdown_content = self.parse_content_to_markdown(article_div)
                 
-                # 构建完整内容
+                # 构建YAML front matter
                 publish_time = datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S') if created else ''
-                full_markdown = f"# {title}\n\n"
+                yaml_front_matter = "---\n"
+                yaml_front_matter += f"title: \"{title}\"\n"
                 if author:
-                    full_markdown += f"**作者：** {author}\n\n"
+                    yaml_front_matter += f"author: \"{author}\"\n"
                 if publish_time:
-                    full_markdown += f"**发布时间：** {publish_time}\n\n"
-                full_markdown += "---\n\n" + markdown_content.strip() + "\n\n---\n\n"
+                    yaml_front_matter += f"date: \"{publish_time}\"\n"
+                yaml_front_matter += f"url: \"{url}\"\n"
+                yaml_front_matter += "---\n\n"
+
+                # 构建完整内容
+                full_markdown = yaml_front_matter + "\n" + markdown_content.strip() + "\n\n---\n\n"
                 full_markdown += f"**原文链接：** {url}\n"
                 
                 # 保存文件
@@ -1155,13 +1170,18 @@ class ArticleFetcher:
                                         img_url += '?imageView2/2/w/1080/format/webp'
                                         self.download_image(img_url)
                                 
-                                # 构建Markdown
-                                full_markdown = f"# {title}\n\n"
+                                # 构建YAML front matter
+                                yaml_front_matter = "---\n"
+                                yaml_front_matter += f"title: \"{title}\"\n"
                                 if nickname:
-                                    full_markdown += f"**作者：** {nickname}\n\n"
+                                    yaml_front_matter += f"author: \"{nickname}\"\n"
                                 if liked_count:
-                                    full_markdown += f"**点赞数：** {liked_count}\n\n"
-                                full_markdown += "---\n\n"
+                                    yaml_front_matter += f"likes: \"{liked_count}\"\n"
+                                yaml_front_matter += f"url: \"{url}\"\n"
+                                yaml_front_matter += "---\n\n"
+
+                                # 构建Markdown
+                                full_markdown = yaml_front_matter
                                 
                                 for img_info in image_list:
                                     img_url = img_info.get('urlDefault') or img_info.get('url')
@@ -1231,7 +1251,13 @@ class ArticleFetcher:
         # 转换Markdown
         markdown_content = self.parse_content_to_markdown(content_div)
         
-        full_markdown = f"# {title}\n\n---\n\n{markdown_content.strip()}\n\n---\n\n**原文链接：** {url}\n"
+        # 构建YAML front matter
+        yaml_front_matter = "---\n"
+        yaml_front_matter += f"title: \"{title}\"\n"
+        yaml_front_matter += f"url: \"{url}\"\n"
+        yaml_front_matter += "---\n\n"
+
+        full_markdown = yaml_front_matter + f"\n{markdown_content.strip()}\n\n---\n\n**原文链接：** {url}\n"
         
         # 保存文件
         md_filename = self.generate_md_filename(title)
@@ -1593,13 +1619,19 @@ class ArticleFetcher:
             # 转换内容为Markdown
             markdown_content = self.parse_content_to_markdown(content_div)
             
-            # 构建完整的Markdown文档
-            full_markdown = f"# {title}\n\n"
+            # 构建YAML front matter
+            yaml_front_matter = "---\n"
+            yaml_front_matter += f"title: \"{title}\"\n"
             if author:
-                full_markdown += f"**作者：** {author}\n\n"
+                yaml_front_matter += f"author: \"{author}\"\n"
             if publish_time:
-                full_markdown += f"**发布时间：** {publish_time}\n\n"
-            full_markdown += "---\n\n"
+                yaml_front_matter += f"date: \"{publish_time}\"\n"
+            yaml_front_matter += f"url: \"{url}\"\n"
+            yaml_front_matter += "---\n\n"
+
+            # 构建完整的Markdown文档
+            full_markdown = yaml_front_matter
+            full_markdown += "\n"
             full_markdown += markdown_content.strip()
             full_markdown += "\n\n---\n\n"
             full_markdown += f"**原文链接：** {url}\n"
