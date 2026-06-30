@@ -709,6 +709,22 @@ class ArticleFetcher:
         
         return '\n'.join(md_rows)
     
+    def _extract_xhs_note_id(self, url):
+        """从小红书URL中提取笔记ID"""
+        # 支持 /explore/{note_id} 格式
+        match = re.search(r'/explore/([a-zA-Z0-9]+)', url)
+        if match:
+            return match.group(1)
+        # 支持 /discovery/item/{note_id} 格式
+        match = re.search(r'/discovery/item/([a-zA-Z0-9]+)', url)
+        if match:
+            return match.group(1)
+        # 支持 /a/{note_id} 格式（短链接重定向后）
+        match = re.search(r'/a/([a-zA-Z0-9]+)', url)
+        if match:
+            return match.group(1)
+        return None
+
     def fetch_xiaohongshu_note(self, url):
         """
         抓取小红书笔记
@@ -731,7 +747,7 @@ class ArticleFetcher:
             }
         
         try:
-            # 处理短链接
+            # 处理短链接重定向
             if 'xhslink.com' in url:
                 print("检测到短链接，正在解析...")
                 headers = self.headers.copy()
@@ -741,81 +757,143 @@ class ArticleFetcher:
                     url = response.headers.get('Location', url)
                     print(f"重定向到: {url}")
             
-            # 设置小红书专用Headers
-            headers = self.headers.copy()
-            headers['Cookie'] = self.xiaohongshu_cookie
-            headers['Referer'] = 'https://www.xiaohongshu.com'
-            headers['Origin'] = 'https://www.xiaohongshu.com'
-            headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8'
-            headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
-            headers['Cache-Control'] = 'no-cache'
-            headers['Pragma'] = 'no-cache'
-            headers['Sec-Ch-Ua'] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
-            headers['Sec-Ch-Ua-Mobile'] = '?0'
-            headers['Sec-Ch-Ua-Platform'] = '"Windows"'
-            headers['Sec-Fetch-Dest'] = 'document'
-            headers['Sec-Fetch-Mode'] = 'navigate'
-            headers['Sec-Fetch-Site'] = 'same-origin'
-            headers['Sec-Fetch-User'] = '?1'
-            headers['Upgrade-Insecure-Requests'] = '1'
+            # 提取笔记ID用于日志
+            note_id = self._extract_xhs_note_id(url)
+            if note_id:
+                print(f"笔记ID: {note_id}")
             
-            # 访问页面
-            response = requests.get(url, headers=headers, timeout=30)
+            # 小红书优先使用 Playwright（HTTP 请求方式因反爬机制已不可靠）
+            # 保留原始URL（含 xsec_token 等参数），不进行标准化
+            if PLAYWRIGHT_AVAILABLE:
+                print("使用 Playwright 浏览器模式抓取...\n")
+                return self._fetch_xhs_with_playwright(url, url)
             
-            if response.status_code != 200:
-                print(f"✗ 请求失败: HTTP {response.status_code}")
-                # 尝试Playwright备用方案
-                return self.fetch_with_playwright(url, 'xiaohongshu')
+            # Playwright 不可用时，尝试 HTTP 请求（通常不可用，但保留作为兜底）
+            # HTTP 方式使用标准化 URL
+            xhs_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else url
+            print("Playwright 不可用，尝试 HTTP 请求模式...\n")
+            return self._fetch_xhs_with_http(xhs_url, url)
             
-            # 检查页面标题
-            soup = BeautifulSoup(response.text, 'html.parser')
-            page_title = soup.title.string if soup.title else ''
-            
-            if '不见了' in page_title or '登录' in page_title:
-                print(f"⚠️  页面提示: {page_title}")
-                print("可能原因：Cookie已失效或内容需要登录查看")
-                print("请尝试重新获取Cookie并更新 .env 文件")
-                # 尝试Playwright备用方案
-                return self.fetch_with_playwright(url, 'xiaohongshu')
+        except Exception as e:
+            error_msg = f"抓取失败: {e}"
+            print(f"\n✗ {error_msg}")
+            if PLAYWRIGHT_AVAILABLE:
+                return self._fetch_xhs_with_playwright(url, url)
+            return {'success': False, 'error': error_msg, 'url': url}
+    
+    def _fetch_xhs_with_http(self, xhs_url, original_url):
+        """使用 HTTP 请求抓取小红书笔记（备用方案）"""
+        headers = self.headers.copy()
+        headers['Cookie'] = self.xiaohongshu_cookie
+        headers['Referer'] = 'https://www.xiaohongshu.com'
+        headers['Origin'] = 'https://www.xiaohongshu.com'
+        headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8'
+        headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
+        headers['Cache-Control'] = 'no-cache'
+        headers['Pragma'] = 'no-cache'
+        headers['Sec-Ch-Ua'] = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
+        headers['Sec-Ch-Ua-Mobile'] = '?0'
+        headers['Sec-Ch-Ua-Platform'] = '"Windows"'
+        headers['Sec-Fetch-Dest'] = 'document'
+        headers['Sec-Fetch-Mode'] = 'navigate'
+        headers['Sec-Fetch-Site'] = 'same-origin'
+        headers['Sec-Fetch-User'] = '?1'
+        headers['Upgrade-Insecure-Requests'] = '1'
+        
+        response = requests.get(xhs_url, headers=headers, timeout=30)
+        
+        if response.status_code != 200:
+            print(f"✗ 请求失败: HTTP {response.status_code}")
+            return {'success': False, 'error': f'HTTP {response.status_code}', 'url': original_url}
+        
+        soup = BeautifulSoup(response.text, 'html.parser')
+        page_title = soup.title.string if soup.title else ''
+        
+        if '不见了' in page_title or '登录' in page_title:
+            print(f"⚠️  页面提示: {page_title}")
+            print("可能原因：Cookie已失效或内容需要登录查看")
+            return {'success': False, 'error': 'Cookie已失效或需要登录', 'url': original_url}
+        
+        return self._parse_xhs_note_data(response.text, original_url)
+    
+    def _fetch_xhs_with_playwright(self, xhs_url, original_url):
+        """使用 Playwright 抓取小红书笔记"""
+        if not PLAYWRIGHT_AVAILABLE:
+            return {'success': False, 'error': 'Playwright未安装', 'url': original_url}
+        
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(
+                    user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                )
+                
+                # 添加Cookie
+                cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
+                context.add_cookies(cookies)
+                
+                page = context.new_page()
+                
+                # 访问页面，使用 load 事件（比 networkidle 更可靠，不会超时）
+                try:
+                    page.goto(xhs_url, wait_until='load', timeout=30000)
+                except PlaywrightTimeoutError:
+                    # load 超时也不要紧，页面可能已经渲染了
+                    pass
+                
+                # 等待 SPA 渲染完成，尝试等待笔记内容出现
+                try:
+                    page.wait_for_selector('#detail-title', timeout=10000)
+                except PlaywrightTimeoutError:
+                    pass
+                
+                # 额外等待确保数据加载
+                time.sleep(2)
+                
+                # 获取页面内容
+                content = page.content()
+                
+                browser.close()
+                
+                return self._parse_xhs_note_data(content, original_url)
+                
+        except Exception as e:
+            return {'success': False, 'error': f'Playwright错误: {e}', 'url': original_url}
+    
+    def _parse_xhs_note_data(self, html_content, url):
+        """从小红书页面HTML中解析笔记数据"""
+        try:
+            soup = BeautifulSoup(html_content, 'html.parser')
             
             # 从页面中提取初始状态数据
             initial_data = None
             for script in soup.find_all('script'):
                 script_text = script.string or ''
                 if 'window.__INITIAL_STATE__' in script_text:
-                    # 提取JSON数据 - 使用更宽松的正则
-                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.+})\s*$', script_text, re.DOTALL)
+                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.+?})\s*</script>', script_text, re.DOTALL)
+                    if not match:
+                        # 尝试更宽松的匹配
+                        match = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.+\})\s*$', script_text, re.DOTALL)
                     if match:
                         try:
-                            # 替换undefined为null
                             json_str = match.group(1).replace('undefined', 'null')
                             initial_data = json.loads(json_str)
                             break
-                        except json.JSONDecodeError as e:
-                            print(f"JSON解析错误: {e}")
+                        except json.JSONDecodeError:
                             continue
             
             if not initial_data:
-                print("✗ 无法提取页面数据，Cookie可能已失效")
-                return {
-                    'success': False,
-                    'error': '无法提取页面数据',
-                    'url': url
-                }
+                print("✗ 无法提取页面数据")
+                return {'success': False, 'error': '无法提取页面数据', 'url': url}
             
             # 提取笔记数据
             note_detail_map = initial_data.get('note', {}).get('noteDetailMap', {})
             
-            if not note_detail_map or note_detail_map.get('null'):
-                print("✗ 未找到有效的笔记数据")
-                print("可能原因：")
-                print("  1. Cookie不完整或已失效")
-                print("  2. 需要完整的Cookie（包括a1, webId等字段）")
-                print("  3. 笔记内容需要登录查看")
-                # 尝试Playwright备用方案
-                return self.fetch_with_playwright(url, 'xiaohongshu')
+            if not note_detail_map:
+                print("✗ noteDetailMap 为空，Cookie可能已失效")
+                return {'success': False, 'error': 'noteDetailMap为空，Cookie可能已失效', 'url': url}
             
-            # 获取第一个有效的笔记（排除null key）
+            # 获取第一个有效的笔记
             note = None
             for key, value in note_detail_map.items():
                 if key and key != 'null' and isinstance(value, dict) and 'note' in value:
@@ -824,14 +902,16 @@ class ArticleFetcher:
             
             if not note:
                 print("✗ 笔记内容为空")
-                # 尝试Playwright备用方案
-                return self.fetch_with_playwright(url, 'xiaohongshu')
+                return {'success': False, 'error': '笔记内容为空', 'url': url}
             
             # 提取基本信息
             title = note.get('title', '')
             desc = note.get('desc', '')
             nickname = note.get('user', {}).get('nickname', '')
             liked_count = note.get('likedCount', 0)
+            collected_count = note.get('collectedCount', 0)
+            comment_count = note.get('commentCount', 0)
+            note_type = note.get('type', '')
             
             # 如果没有标题，使用描述的前30个字符
             if not title and desc:
@@ -841,27 +921,36 @@ class ArticleFetcher:
             if nickname:
                 print(f"作者: {nickname}")
             if liked_count:
-                print(f"点赞数: {liked_count}")
+                print(f"点赞: {liked_count}  |  收藏: {collected_count}  |  评论: {comment_count}")
+            if note_type == 'video':
+                print("类型: 视频笔记")
             
             # 提取图片
             image_list = note.get('imageList', [])
-            print(f"\n找到 {len(image_list)} 张图片，开始下载...\n")
+            if image_list:
+                print(f"\n找到 {len(image_list)} 张图片，开始下载...\n")
+                
+                for img_info in image_list:
+                    img_url = img_info.get('urlDefault') or img_info.get('url') or img_info.get('liveUrl')
+                    if img_url:
+                        if img_url.startswith('//'):
+                            img_url = 'https:' + img_url
+                        if '?' in img_url:
+                            img_url = img_url.split('?')[0]
+                        img_url += '?imageView2/2/w/1080/format/webp'
+                        self.download_image(img_url)
+                
+                print(f"\n成功下载 {len(self.image_map)} 张图片\n")
             
-            for idx, img_info in enumerate(image_list):
-                # 获取原图URL
-                img_url = img_info.get('urlDefault') or img_info.get('url') or img_info.get('liveUrl')
-                if img_url:
-                    # 处理小红书图片URL
-                    if img_url.startswith('//'):
-                        img_url = 'https:' + img_url
-                    # 移除已有参数，添加高质量参数
-                    if '?' in img_url:
-                        img_url = img_url.split('?')[0]
-                    img_url += '?imageView2/2/w/1080/format/webp'
-                    
-                    self.download_image(img_url)
-            
-            print(f"\n成功下载 {len(self.image_map)} 张图片\n")
+            # 提取视频
+            video_info = note.get('video', {})
+            video_url = ''
+            if video_info:
+                media = video_info.get('media', {})
+                stream = media.get('stream', {})
+                video_url = stream.get('h264', [{}])[0].get('masterUrl', '') if stream.get('h264') else ''
+                if not video_url:
+                    video_url = video_info.get('url', '')
             
             # 构建YAML front matter
             yaml_front_matter = "---\n"
@@ -869,7 +958,11 @@ class ArticleFetcher:
             if nickname:
                 yaml_front_matter += f"author: \"{nickname}\"\n"
             if liked_count:
-                yaml_front_matter += f"likes: \"{liked_count}\"\n"
+                yaml_front_matter += f"likes: {liked_count}\n"
+            if collected_count:
+                yaml_front_matter += f"collected: {collected_count}\n"
+            if comment_count:
+                yaml_front_matter += f"comments: {comment_count}\n"
             yaml_front_matter += f"url: \"{url}\"\n"
             yaml_front_matter += "---\n\n"
 
@@ -882,7 +975,6 @@ class ArticleFetcher:
                 if img_url:
                     if img_url.startswith('//'):
                         img_url = 'https:' + img_url
-                    # 移除参数以匹配image_map中的key
                     if '?' in img_url:
                         img_url = img_url.split('?')[0]
                     img_url_with_param = img_url + '?imageView2/2/w/1080/format/webp'
@@ -891,7 +983,11 @@ class ArticleFetcher:
                         local_file = self.image_map[img_url_with_param]
                         full_markdown += f"![图片](images/{local_file})\n\n"
             
-            # 添加描述
+            # 添加视频链接
+            if video_url:
+                full_markdown += f"**视频链接：** {video_url}\n\n"
+            
+            # 添加描述（正文）
             if desc:
                 full_markdown += "## 正文\n\n"
                 full_markdown += desc + "\n\n"
@@ -921,6 +1017,8 @@ class ArticleFetcher:
                 'title': title,
                 'author': nickname,
                 'liked_count': liked_count,
+                'collected_count': collected_count,
+                'comment_count': comment_count,
                 'md_path': str(md_filepath),
                 'images_dir': str(self.images_dir),
                 'images_count': len(self.image_map),
@@ -928,10 +1026,11 @@ class ArticleFetcher:
             }
             
         except Exception as e:
-            error_msg = f"抓取失败: {e}"
+            error_msg = f"解析笔记数据失败: {e}"
             print(f"\n✗ {error_msg}")
-            # 尝试Playwright备用方案
-            return self.fetch_with_playwright(url, 'xiaohongshu')
+            import traceback
+            traceback.print_exc()
+            return {'success': False, 'error': error_msg, 'url': url}
     
     def fetch_toutiao_article(self, url):
         """
@@ -1419,6 +1518,33 @@ class ArticleFetcher:
             str: 笔记标题，失败返回 None
         """
         try:
+            # 提取笔记ID并标准化URL
+            note_id = self._extract_xhs_note_id(url)
+            xhs_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else url
+            
+            # 优先使用 Playwright
+            if PLAYWRIGHT_AVAILABLE and self.xiaohongshu_cookie:
+                try:
+                    with sync_playwright() as p:
+                        browser = p.chromium.launch(headless=True)
+                        context = browser.new_context(
+                            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                        )
+                        cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
+                        context.add_cookies(cookies)
+                        page = context.new_page()
+                        page.goto(xhs_url, wait_until='networkidle', timeout=30000)
+                        time.sleep(2)
+                        title = page.title()
+                        browser.close()
+                        if title and ' - 小红书' in title:
+                            return title.replace(' - 小红书', '').strip()
+                        if title and title != '小红书 - 你访问的页面不见了':
+                            return title.strip()
+                except Exception:
+                    pass
+            
+            # 回退到 HTTP 请求
             response = requests.get(url, headers=self.headers, timeout=30)
             response.encoding = response.apparent_encoding or 'utf-8'
 
@@ -1435,10 +1561,8 @@ class ArticleFetcher:
             title_tag = soup.find('title')
             if title_tag:
                 title_text = title_tag.get_text().strip()
-                # 清理小红书标题格式
                 if ' - 小红书' in title_text:
-                    title = title_text.replace(' - 小红书', '')
-                    return title.strip()
+                    return title_text.replace(' - 小红书', '').strip()
 
             return None
 
