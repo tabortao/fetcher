@@ -17,7 +17,7 @@
 
 ## 概述
 
-Fetcher 是一个功能强大的网页文章爬取工具，能够将任意网页文章转换为 Markdown 格式，并自动下载所有图片到本地。支持知乎、小红书等需要 Cookie 认证的平台，特别适用于内容采集、离线阅读、知识管理等场景。
+Fetcher 是一个功能强大的网页文章爬取工具，能够将任意网页文章转换为 Markdown 格式，并自动下载所有图片到本地。支持知乎、小红书等需要登录的平台（默认复用本机 Edge 登录态），特别适用于内容采集、离线阅读、知识管理等场景。
 
 ## 功能特性
 
@@ -47,10 +47,10 @@ Fetcher 是一个功能强大的网页文章爬取工具，能够将任意网页
 ### 🔀 双模式抓取策略
 
 - **主模式（HTTP 请求）**：快速、轻量，适用于大多数静态网页
-- **备用模式（Playwright 浏览器渲染）**：当主模式失败时自动启用
+- **浏览器模式（Playwright + 本地 Edge）**：复用本机 Edge 登录态（持久化配置目录 `.browser-profile/`）
   - 支持 JavaScript 动态渲染的页面
-  - 支持需要登录验证的网站（配合 Cookie）
-  - 支持有反爬虫机制的网站（如小红书）
+  - 支持需要登录验证的网站（知乎、小红书默认走浏览器模式）
+  - 支持有反爬虫机制的网站
 
 ### 📁 文件命名
 
@@ -73,7 +73,7 @@ uv pip install -r requirements.txt
 # 安装依赖（方式二：使用 uv sync，推荐）
 uv sync
 
-# 安装 Playwright 浏览器（推荐，用于备用方案）
+# 安装 Playwright 浏览器（默认使用本机 Edge，一般无需额外安装；如需 chromium 渠道再执行）
 uv run playwright install chromium
 ```
 
@@ -139,38 +139,39 @@ python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 | `--no-date-prefix` | 文件名不包含日期前缀 |
 | `-o, --output` | Markdown 文件输出目录（默认为 `output/`） |
 | `-i, --images` | 图片保存目录（默认为 `output/images/`） |
+| `--login [URL]` | 打开浏览器登录一次，保存登录态 |
+| `--browser` | 浏览器类型：edge / chrome / chromium（默认 edge） |
+| `--profile-dir` | 浏览器登录态配置目录（默认 `.browser-profile/`） |
 
-## Cookie 配置（可选）
+## 登录态配置（浏览器登录，推荐）
 
-对于需要登录的网站，需要在 `.env` 中配置 Cookie：
+需要登录才能访问的网站，直接复用本机浏览器登录态，默认使用 Microsoft Edge：
+
+```bash
+# 打开 Edge 登录一次（会同时打开知乎、小红书标签页），登录态保存在 .browser-profile/ 目录
+uv run python fetcher.py --login
+
+# 之后直接抓取，自动带上登录态
+uv run python fetcher.py https://zhuanlan.zhihu.com/p/xxxx
+```
+
+- 登录态保存在 `.browser-profile/`（已加入 `.gitignore`），不要提交到版本库
+- 只登录指定网站：`uv run python fetcher.py --login https://www.zhihu.com`
+- 可选参数：`--browser chrome|chromium|edge`（默认 edge）、`--profile-dir` 指定配置目录
+- 打开登录窗口后，可在浏览器里登录多个网站，按回车即保存
+
+## Cookie 配置（可选兜底）
+
+浏览器登录态没有命中时，才会回退到 `.env` 中的 Cookie：
 
 ```bash
 cp .env.example .env
 ```
 
-### 知乎配置
+- `ZHIHU_COOKIE`：知乎 Cookie
+- `XIAOHONGSHU_COOKIE`：小红书 Cookie
 
-1. 登录知乎 <https://www.zhihu.com>
-2. F12 打开开发者工具 → Network 标签
-3. 刷新页面，在请求的 Headers 中复制 Cookie 字段完整内容
-4. 编辑 `.env`：
-
-```
-ZHIHU_COOKIE=你的知乎 Cookie 内容
-```
-
-### 小红书配置
-
-1. 登录小红书 <https://www.xiaohongshu.com>
-2. F12 打开开发者工具 → Network 标签
-3. 刷新页面，在请求的 Headers 中复制 Cookie 字段完整内容
-4. 编辑 `.env`：
-
-```
-XIAOHONGSHU_COOKIE=你的小红书 Cookie 内容
-```
-
-> 💡 **小红书抓取说明**：由于小红书反爬机制升级，HTTP 直接请求已不可靠。Fetcher 会自动使用 Playwright 浏览器模式渲染页面，需先执行 `playwright install chromium`。分享链接中的 `xsec_token` 参数必须保留。
+> 💡 **小红书抓取说明**：由于小红书反爬机制升级，HTTP 直接请求已不可靠。Fetcher 会自动使用 Playwright 浏览器模式渲染页面，需先执行 `uv run playwright install chromium`。分享链接中的 `xsec_token` 参数必须保留。
 
 ## 支持的网站
 
@@ -181,7 +182,7 @@ XIAOHONGSHU_COOKIE=你的小红书 Cookie 内容
 - 各类博客平台（掘金、CSDN、博客园等）
 - 新闻网站（腾讯、新浪、网易、搜狐、今日头条等）
 
-### 🔐 需 Cookie 配置
+### 🔐 需登录态
 
 - **知乎** 专栏文章
 - **小红书** 笔记（分享链接、探索链接均支持）
@@ -244,6 +245,16 @@ url: "https://example.com/article"
 **原文链接：** https://example.com/article
 ```
 
+## 使用 uv 运行
+
+本项目使用 `uv` 管理依赖，推荐统一用 `uv run` 执行命令：
+
+```bash
+uv sync                          # 安装依赖
+uv run python fetcher.py <URL>   # 运行抓取
+uv run python fetcher.py --login # 登录一次
+```
+
 ## 技术架构
 
 ### 核心模块
@@ -252,12 +263,17 @@ url: "https://example.com/article"
 |------|------|
 | `fetch(url)` | 主抓取方法，自动路由 |
 | `get_title(url)` | 仅获取标题 |
-| `fetch_zhihu_article(url)` | 知乎专用抓取 |
+| `login(url)` | 打开浏览器登录一次，保存登录态 |
+| `get_browser_cookies(domain)` | 从浏览器登录态读取 Cookie |
+| `_launch_context()` | 启动持久化 Edge 浏览器上下文 |
+| `fetch_zhihu_article(url)` | 知乎专用抓取（浏览器模式） |
+| `_extract_zhihu_article_data()` | 知乎页面数据提取（兼容新版 `js-initialData`） |
 | `fetch_xiaohongshu_note(url)` | 小红书专用抓取 |
 | `_fetch_xhs_with_playwright()` | 小红书 Playwright 模式 |
 | `_fetch_xhs_with_http()` | 小红书 HTTP 备用模式 |
 | `_extract_xhs_note_id()` | 小红书 URL 解析 |
 | `_parse_xhs_note_data()` | 小红书数据解析 |
+| `loads_js_object()` | 解析页面内嵌 JS 对象（容错 `undefined` / `new Set` / `new Map`） |
 | `parse_content_to_markdown()` | HTML → Markdown |
 
 ### 依赖库
@@ -266,7 +282,7 @@ url: "https://example.com/article"
 requests>=2.28.0           # HTTP 请求
 beautifulsoup4>=4.11.0     # HTML 解析
 python-dotenv>=1.0.0       # 环境变量管理
-playwright>=1.40.0         # 浏览器自动化（可选，推荐）
+playwright>=1.40.0         # 浏览器自动化（浏览器模式 / 登录态）
 ```
 
 ## 项目结构
@@ -276,39 +292,41 @@ fetcher/
 ├── fetcher.py           # 主程序
 ├── requirements.txt     # 依赖列表
 ├── pyproject.toml       # 项目配置
-├── .env.example         # Cookie 配置模板
+├── .env.example         # Cookie 兜底配置模板
 ├── README.md            # 说明文档（本文件）
 ├── CLAUDE.md            # AI 开发指引
+├── SKILL.md             # 技能说明
+├── SUPPORTED_SITES.md   # 支持网站清单
 ├── docs/                # 文档
-│   ├── ChangeLog.md
-│   └── ...
-└── test/                # 测试用例
+│   └── ChangeLog.md
+├── .browser-profile/    # 浏览器登录态（自动生成，已 gitignore）
+└── output/              # 输出目录（已 gitignore）
 ```
 
 ## 常见问题
 
-### 小红书抓取失败
+### 知乎 / 小红书抓取失败
 
-- **现象**：`noteDetailMap 为空，Cookie 可能已失效`
+- **现象**：`未检测到知乎登录态`、`笔记无法访问（缺少 xsec_token 或已删除）`
 - **解决**：
-  1. 重新从小红书 F12 → Network 复制最新 Cookie 到 `.env`
-  2. 确保已安装 Playwright 浏览器：`playwright install chromium`
-  3. 分享链接保留完整参数（含 `xsec_token`）
+  1. 先运行 `uv run python fetcher.py --login` 登录一次（会打开知乎、小红书标签页）
+  2. 小红书链接必须用分享得到的完整链接，保留 `xsec_token` 参数
+  3. 登录态保存在 `.browser-profile/`，如失效可重新 `--login`
 
 ### 内容不完整
 
 - **原因**：HTML 结构特殊，正文区域识别失败
 - **解决**：工具已针对主流平台优化，如仍有问题可检查输出日志
 
-### Playwright 未生效
+### 浏览器启动失败
 
-- **原因**：浏览器驱动未安装
-- **解决**：运行 `playwright install chromium`
+- **原因**：未找到 Edge，或 `.browser-profile/` 被其他进程占用
+- **解决**：确认已安装 Microsoft Edge；用 `--browser chrome|chromium` 切换浏览器；确认没有另一个 fetcher 进程在运行
 
 ### 动态内容无法获取
 
 - **原因**：主模式 HTTP 请求失败
-- **解决**：自动启用 Playwright 备用方案（需先安装浏览器驱动）
+- **解决**：自动启用 Playwright 浏览器模式
 
 ## 文档
 

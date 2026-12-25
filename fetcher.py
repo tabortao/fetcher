@@ -35,11 +35,29 @@ except ImportError:
     PLAYWRIGHT_AVAILABLE = False
 load_dotenv()
 
+# 默认浏览器与持久化登录态配置目录
+DEFAULT_BROWSER = 'edge'
+DEFAULT_PROFILE_DIR = Path(__file__).parent / '.browser-profile'
+BROWSER_CHANNELS = {
+    'edge': 'msedge',
+    'chrome': 'chrome',
+    'chromium': None,
+}
+
+
+def loads_js_object(js_text):
+    """解析内嵌在页面里的 JS 对象字面量（含 undefined / new Set([]) 等非标准 JSON 写法）"""
+    s = js_text.strip()
+    s = s.replace('undefined', 'null')
+    s = re.sub(r'new\s+Set\s*\([^)]*\)', '[]', s)
+    s = re.sub(r'new\s+Map\s*\([^)]*\)', '{}', s)
+    return json.loads(s)
+
 
 class ArticleFetcher:
     """通用网页文章抓取器"""
     
-    def __init__(self, output_dir=None, images_dir=None, date_prefix=True):
+    def __init__(self, output_dir=None, images_dir=None, date_prefix=True, browser=None, profile_dir=None):
         """
         初始化抓取器
         
@@ -47,6 +65,8 @@ class ArticleFetcher:
             output_dir: Markdown文件输出目录，默认为脚本所在目录的output文件夹
             images_dir: 图片保存目录，默认为output_dir/images
             date_prefix: 文件名是否包含日期前缀，默认为True
+            browser: 浏览器类型（edge/chrome/chromium），默认 edge
+            profile_dir: 浏览器持久化配置目录，默认脚本所在目录的 .browser-profile
         """
         self.output_dir = Path(output_dir) if output_dir else Path(__file__).parent / 'output'
         self.images_dir = Path(images_dir) if images_dir else self.output_dir / 'images'
@@ -75,7 +95,13 @@ class ArticleFetcher:
         self.session = requests.Session()
         self.session.headers.update(self.headers)
         
-        # 加载Cookie
+        # 浏览器登录态（默认 Edge，持久化配置目录）
+        self.browser = (browser or os.getenv('FETCHER_BROWSER') or DEFAULT_BROWSER).lower()
+        env_profile = os.getenv('FETCHER_PROFILE_DIR')
+        self.profile_dir = Path(profile_dir or env_profile) if (profile_dir or env_profile) else DEFAULT_PROFILE_DIR
+        self._cookie_cache = {}
+
+        # .env Cookie 作为兜底
         self.zhihu_cookie = os.getenv('ZHIHU_COOKIE', '')
         self.xiaohongshu_cookie = os.getenv('XIAOHONGSHU_COOKIE', '')
     
@@ -90,6 +116,97 @@ class ArticleFetcher:
     def is_toutiao_url(self, url):
         """判断是否为今日头条URL"""
         return 'toutiao.com' in url
+
+    def _launch_context(self, playwright, headless=True):
+        """启动使用本地 Edge（默认）的持久化浏览器上下文，自动复用登录态"""
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        channel = BROWSER_CHANNELS.get(self.browser, 'msedge')
+        kwargs = {
+            'headless': headless,
+            'args': ['--disable-blink-features=AutomationControlled'],
+        }
+        if channel:
+            kwargs['channel'] = channel
+        return playwright.chromium.launch_persistent_context(str(self.profile_dir), **kwargs)
+
+    def get_browser_cookies(self, domain):
+        """从浏览器登录态读取指定域名的 Cookie 列表"""
+        if not PLAYWRIGHT_AVAILABLE:
+            return []
+        if domain in self._cookie_cache:
+            return self._cookie_cache[domain]
+        if not self.profile_dir.exists():
+            self._cookie_cache[domain] = []
+            return []
+        cookies = []
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=True)
+                try:
+                    all_cookies = context.cookies()
+                finally:
+                    context.close()
+            d = domain.lstrip('.')
+            cookies = [c for c in all_cookies if (c.get('domain') or '').lstrip('.').endswith(d)]
+        except Exception as e:
+            print(f"⚠️  读取 {self.browser} 浏览器 Cookie 失败: {e}")
+        self._cookie_cache[domain] = cookies
+        return cookies
+
+    def get_browser_cookie_header(self, domain):
+        """从浏览器登录态生成 Cookie 请求头字符串"""
+        cookies = self.get_browser_cookies(domain)
+        return '; '.join(f"{c['name']}={c['value']}" for c in cookies)
+
+    def _headers_with_browser_cookies(self, url, base=None):
+        """为请求头自动附加浏览器中该域名的登录态 Cookie"""
+        headers = (base or self.headers).copy()
+        host = urlparse(url).hostname or ''
+        parts = host.split('.')
+        domain = '.'.join(parts[-2:]) if len(parts) >= 2 else host
+        cookie = self.get_browser_cookie_header(domain) if domain else ''
+        if cookie:
+            headers['Cookie'] = cookie
+        return headers
+
+    @staticmethod
+    def _context_has_cookies(context, domain):
+        """当前浏览器上下文是否已有该域名的 Cookie"""
+        d = domain.lstrip('.')
+        return any((c.get('domain') or '').lstrip('.').endswith(d) for c in context.cookies())
+
+    def login(self, url=None):
+        """打开有界面浏览器，用户手动登录后关闭窗口即保存登录态"""
+        if not PLAYWRIGHT_AVAILABLE:
+            print("✗ Playwright 未安装，无法使用浏览器登录模式")
+            return 1
+        if url:
+            targets = [url]
+        else:
+            targets = ['https://www.zhihu.com/', 'https://www.xiaohongshu.com/']
+        print(f"正在打开 {self.browser} 浏览器（配置目录: {self.profile_dir}）...")
+        print("请在打开的浏览器里登录需要抓取的网站（已为你打开知乎、小红书标签页），登录完成后回到这里按回车保存。\n")
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=False)
+                try:
+                    for i, target in enumerate(targets):
+                        page = context.pages[0] if (i == 0 and context.pages) else context.new_page()
+                        try:
+                            page.goto(target, wait_until='domcontentloaded', timeout=60000)
+                        except Exception:
+                            pass
+                    try:
+                        input("登录完成后按回车保存...")
+                    except EOFError:
+                        pass
+                finally:
+                    context.close()
+        except Exception as e:
+            print(f"✗ 打开浏览器失败: {e}")
+            return 1
+        print("✓ 登录态已保存")
+        return 0
     
     def fetch_zhihu_article(self, url):
         """
@@ -103,19 +220,24 @@ class ArticleFetcher:
         """
         print(f"正在抓取知乎文章: {url}\n")
         
-        if not self.zhihu_cookie:
-            print("⚠️  未配置知乎Cookie，请在 .env 文件中设置 ZHIHU_COOKIE")
-            print("提示：复制 .env.example 为 .env 并填入你的知乎Cookie")
+        cookie = self.zhihu_cookie or self.get_browser_cookie_header('zhihu.com')
+        if not cookie:
+            print("⚠️  未检测到知乎登录态")
+            print("提示：先运行 uv run python fetcher.py --login https://www.zhihu.com 登录一次")
             return {
                 'success': False,
-                'error': '未配置知乎Cookie',
+                'error': '未配置知乎Cookie（浏览器中也未登录）',
                 'url': url
             }
         
         try:
-            # 设置知乎专用Headers
+            # 知乎对直接 HTTP 请求返回 403，直接使用 Playwright 浏览器模式
+            if PLAYWRIGHT_AVAILABLE:
+                return self.fetch_with_playwright(url, 'zhihu')
+
+            # 无 Playwright 时退化为 HTTP 请求
             headers = self.headers.copy()
-            headers['Cookie'] = self.zhihu_cookie
+            headers['Cookie'] = cookie
             headers['Referer'] = 'https://www.zhihu.com'
             headers['x-requested-with'] = 'fetch'
             
@@ -737,12 +859,13 @@ class ArticleFetcher:
         """
         print(f"正在抓取小红书笔记: {url}\n")
         
-        if not self.xiaohongshu_cookie:
-            print("⚠️  未配置小红书Cookie，请在 .env 文件中设置 XIAOHONGSHU_COOKIE")
-            print("提示：复制 .env.example 为 .env 并填入你的小红书Cookie")
+        cookie = self.xiaohongshu_cookie or self.get_browser_cookie_header('xiaohongshu.com')
+        if not cookie:
+            print("⚠️  未检测到小红书登录态")
+            print("提示：先运行 uv run python fetcher.py --login https://www.xiaohongshu.com 登录一次")
             return {
                 'success': False,
-                'error': '未配置小红书Cookie',
+                'error': '未配置小红书Cookie（浏览器中也未登录）',
                 'url': url
             }
         
@@ -751,7 +874,7 @@ class ArticleFetcher:
             if 'xhslink.com' in url:
                 print("检测到短链接，正在解析...")
                 headers = self.headers.copy()
-                headers['Cookie'] = self.xiaohongshu_cookie
+                headers['Cookie'] = cookie
                 response = requests.get(url, headers=headers, allow_redirects=False, timeout=30)
                 if response.status_code in [301, 302, 303, 307, 308]:
                     url = response.headers.get('Location', url)
@@ -784,7 +907,9 @@ class ArticleFetcher:
     def _fetch_xhs_with_http(self, xhs_url, original_url):
         """使用 HTTP 请求抓取小红书笔记（备用方案）"""
         headers = self.headers.copy()
-        headers['Cookie'] = self.xiaohongshu_cookie
+        cookie = self.xiaohongshu_cookie or self.get_browser_cookie_header('xiaohongshu.com')
+        if cookie:
+            headers['Cookie'] = cookie
         headers['Referer'] = 'https://www.xiaohongshu.com'
         headers['Origin'] = 'https://www.xiaohongshu.com'
         headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8'
@@ -823,16 +948,14 @@ class ArticleFetcher:
         
         try:
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                context = browser.new_context(
-                    user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                )
+                context = self._launch_context(p, headless=True)
                 
-                # 添加Cookie
-                cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
-                context.add_cookies(cookies)
+                # 浏览器登录态优先，.env Cookie 作为兜底
+                if not self._context_has_cookies(context, 'xiaohongshu.com') and self.xiaohongshu_cookie:
+                    cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
+                    context.add_cookies(cookies)
                 
-                page = context.new_page()
+                page = context.pages[0] if context.pages else context.new_page()
                 
                 # 访问页面，使用 load 事件（比 networkidle 更可靠，不会超时）
                 try:
@@ -852,8 +975,16 @@ class ArticleFetcher:
                 
                 # 获取页面内容
                 content = page.content()
+                final_url = page.url
+                page_title = page.title()
                 
-                browser.close()
+                context.close()
+                
+                # 被重定向到 404（常见原因：链接缺少 xsec_token，或笔记已删除/不可见）
+                if '/404' in final_url or '不见了' in page_title:
+                    print("✗ 笔记无法访问：链接可能缺少 xsec_token，或笔记已删除/不可见")
+                    print("提示：请使用分享得到的完整链接（含 xsec_token 参数）")
+                    return {'success': False, 'error': '笔记无法访问（缺少 xsec_token 或已删除）', 'url': original_url}
                 
                 return self._parse_xhs_note_data(content, original_url)
                 
@@ -876,8 +1007,7 @@ class ArticleFetcher:
                         match = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.+\})\s*$', script_text, re.DOTALL)
                     if match:
                         try:
-                            json_str = match.group(1).replace('undefined', 'null')
-                            initial_data = json.loads(json_str)
+                            initial_data = loads_js_object(match.group(1))
                             break
                         except json.JSONDecodeError:
                             continue
@@ -1071,32 +1201,40 @@ class ArticleFetcher:
         
         try:
             with sync_playwright() as p:
-                # 启动浏览器
-                browser = p.chromium.launch(headless=True)
-                context = browser.new_context(
-                    user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                )
+                # 启动浏览器（持久化配置目录，自动复用本地登录态）
+                context = self._launch_context(p, headless=True)
                 
-                # 添加Cookie
-                if site_type == 'zhihu' and self.zhihu_cookie:
+                # .env Cookie 作为兜底（浏览器登录态优先）
+                if site_type == 'zhihu' and self.zhihu_cookie and not self._context_has_cookies(context, 'zhihu.com'):
                     cookies = self._parse_cookie_string(self.zhihu_cookie, '.zhihu.com')
                     context.add_cookies(cookies)
-                elif site_type == 'xiaohongshu' and self.xiaohongshu_cookie:
+                elif site_type == 'xiaohongshu' and self.xiaohongshu_cookie and not self._context_has_cookies(context, 'xiaohongshu.com'):
                     cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
                     context.add_cookies(cookies)
                 
-                page = context.new_page()
+                page = context.pages[0] if context.pages else context.new_page()
                 
                 # 访问页面
-                page.goto(url, wait_until='networkidle', timeout=60000)
+                page.goto(url, wait_until='domcontentloaded', timeout=60000)
                 
                 # 等待内容加载
-                time.sleep(2)
+                if site_type == 'zhihu':
+                    try:
+                        page.wait_for_selector('script#js-initialData, div.Post-RichText', timeout=15000)
+                    except PlaywrightTimeoutError:
+                        pass
+                    time.sleep(1)
+                else:
+                    try:
+                        page.wait_for_load_state('networkidle', timeout=15000)
+                    except PlaywrightTimeoutError:
+                        pass
+                    time.sleep(2)
                 
                 # 获取页面内容
                 content = page.content()
                 
-                browser.close()
+                context.close()
                 
                 # 解析内容
                 soup = BeautifulSoup(content, 'html.parser')
@@ -1136,89 +1274,145 @@ class ArticleFetcher:
                 })
         return cookies
     
+    def _extract_zhihu_article_data(self, soup, url):
+        """
+        从知乎页面提取文章数据，兼容多种页面结构
+        返回 dict: {title, author, created, content_html}，失败返回 None
+        """
+        # 1) 新版知乎：<script id="js-initialData">
+        script = soup.find('script', id='js-initialData')
+        if script and script.string:
+            try:
+                data = json.loads(script.string)
+                articles = data.get('initialState', {}).get('entities', {}).get('articles', {}) or {}
+                if articles:
+                    m = re.search(r'/p/(\d+)', url)
+                    article = articles.get(m.group(1)) if m else None
+                    if not article:
+                        article = next(iter(articles.values()))
+                    return {
+                        'title': article.get('title', '') or '',
+                        'author': (article.get('author') or {}).get('name', ''),
+                        'created': article.get('created', 0),
+                        'content_html': article.get('content', '') or '',
+                    }
+            except Exception:
+                pass
+
+        # 2) 旧版知乎：window.__INITIAL_STATE__
+        for script in soup.find_all('script'):
+            script_text = script.string or ''
+            if 'window.__INITIAL_STATE__' in script_text:
+                match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
+                if match:
+                    try:
+                        initial_data = json.loads(match.group(1))
+                        article_data = initial_data.get('article', {}) or {}
+                        if article_data:
+                            return {
+                                'title': article_data.get('title', '') or '',
+                                'author': article_data.get('author', {}).get('name', ''),
+                                'created': article_data.get('created', 0),
+                                'content_html': article_data.get('content', '') or '',
+                            }
+                    except Exception:
+                        pass
+
+        # 3) DOM 兜底
+        h1 = soup.find('h1', class_='Post-Title') or soup.find('h1')
+        title = h1.get_text().strip() if h1 else ''
+        if not title:
+            meta = soup.find('meta', property='og:title')
+            if meta:
+                title = meta.get('content', '') or ''
+        content_div = soup.find('div', class_='Post-RichText') or soup.find('div', class_='RichText')
+        if not content_div:
+            return None
+        author = ''
+        author_elem = soup.find('div', class_='AuthorInfo-name')
+        if author_elem:
+            author = author_elem.get_text().strip()
+        return {
+            'title': title,
+            'author': author,
+            'created': 0,
+            'content_html': str(content_div),
+        }
+
     def _parse_zhihu_from_html(self, soup, url):
         """从HTML解析知乎文章"""
         try:
-            # 提取初始数据
-            initial_data = None
-            for script in soup.find_all('script'):
-                script_text = script.string or ''
-                if 'window.__INITIAL_STATE__' in script_text:
-                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
-                    if match:
-                        try:
-                            initial_data = json.loads(match.group(1))
-                            break
-                        except:
-                            pass
-            
-            if initial_data:
-                article_data = initial_data.get('article', {})
-                title = article_data.get('title', '未知标题')
-                author = article_data.get('author', {}).get('name', '')
-                created = article_data.get('created', 0)
-                content_html = article_data.get('content', '')
-                
-                if content_html:
-                    article_div = BeautifulSoup(content_html, 'html.parser')
-                else:
-                    article_div = soup.find('div', class_='Post-RichText')
-                
-                if not article_div:
-                    return {'success': False, 'error': '无法提取内容', 'url': url}
-                
-                # 提取图片
-                images = article_div.find_all('img') if hasattr(article_div, 'find_all') else []
-                print(f"\n找到 {len(images)} 张图片，开始下载...\n")
-                for img in images:
-                    img_url = img.get('src') or img.get('data-actualsrc')
-                    if img_url and img_url.startswith('//'):
-                        img_url = 'https:' + img_url
-                    if img_url:
-                        self.download_image(img_url)
-                
-                # 转换Markdown
-                markdown_content = self.parse_content_to_markdown(article_div)
-                
-                # 构建YAML front matter
-                publish_time = datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S') if created else ''
-                yaml_front_matter = "---\n"
-                yaml_front_matter += f"title: \"{title}\"\n"
-                if author:
-                    yaml_front_matter += f"author: \"{author}\"\n"
-                if publish_time:
-                    yaml_front_matter += f"date: \"{publish_time}\"\n"
-                yaml_front_matter += f"url: \"{url}\"\n"
-                yaml_front_matter += "---\n\n"
+            article_data = self._extract_zhihu_article_data(soup, url)
+            if not article_data:
+                return {'success': False, 'error': '无法解析数据', 'url': url}
 
-                # 构建完整内容
-                full_markdown = yaml_front_matter + "\n" + markdown_content.strip() + "\n\n---\n\n"
-                full_markdown += f"**原文链接：** {url}\n"
-                
-                # 保存文件
-                md_filename = self.generate_md_filename(title)
-                md_filepath = self.output_dir / md_filename
-                counter = 1
-                while md_filepath.exists():
-                    md_filepath = self.output_dir / f"{Path(md_filename).stem}_{counter}.md"
-                    counter += 1
-                
-                with open(md_filepath, 'w', encoding='utf-8') as f:
-                    f.write(full_markdown)
-                
-                print(f"\n✓ 文章已保存: {md_filepath}")
-                
-                return {
-                    'success': True,
-                    'title': title,
-                    'author': author,
-                    'md_path': str(md_filepath),
-                    'images_count': len(self.image_map),
-                    'url': url
-                }
-            
-            return {'success': False, 'error': '无法解析数据', 'url': url}
-            
+            title = article_data.get('title') or '未知标题'
+            author = article_data.get('author', '')
+            created = article_data.get('created', 0)
+            content_html = article_data.get('content_html', '')
+
+            if content_html:
+                article_div = BeautifulSoup(content_html, 'html.parser')
+            else:
+                article_div = soup.find('div', class_='Post-RichText')
+
+            if not article_div:
+                return {'success': False, 'error': '无法提取内容', 'url': url}
+
+            print(f"标题: {title}")
+            if author:
+                print(f"作者: {author}")
+
+            # 提取图片（顺序需与 parse_content_to_markdown 保持一致，否则 Markdown 里匹配不到本地图片）
+            images = article_div.find_all('img') if hasattr(article_div, 'find_all') else []
+            print(f"\n找到 {len(images)} 张图片，开始下载...\n")
+            for img in images:
+                img_url = img.get('data-src') or img.get('src') or img.get('data-actualsrc') or img.get('data-original')
+                if img_url and img_url.startswith('//'):
+                    img_url = 'https:' + img_url
+                if img_url:
+                    self.download_image(img_url)
+
+            # 转换Markdown
+            markdown_content = self.parse_content_to_markdown(article_div)
+
+            # 构建YAML front matter
+            publish_time = datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S') if created else ''
+            yaml_front_matter = "---\n"
+            yaml_front_matter += f"title: \"{title}\"\n"
+            if author:
+                yaml_front_matter += f"author: \"{author}\"\n"
+            if publish_time:
+                yaml_front_matter += f"date: \"{publish_time}\"\n"
+            yaml_front_matter += f"url: \"{url}\"\n"
+            yaml_front_matter += "---\n\n"
+
+            # 构建完整内容
+            full_markdown = yaml_front_matter + "\n" + markdown_content.strip() + "\n\n---\n\n"
+            full_markdown += f"**原文链接：** {url}\n"
+
+            # 保存文件
+            md_filename = self.generate_md_filename(title)
+            md_filepath = self.output_dir / md_filename
+            counter = 1
+            while md_filepath.exists():
+                md_filepath = self.output_dir / f"{Path(md_filename).stem}_{counter}.md"
+                counter += 1
+
+            with open(md_filepath, 'w', encoding='utf-8') as f:
+                f.write(full_markdown)
+
+            print(f"\n✓ 文章已保存: {md_filepath}")
+
+            return {
+                'success': True,
+                'title': title,
+                'author': author,
+                'md_path': str(md_filepath),
+                'images_count': len(self.image_map),
+                'url': url
+            }
+
         except Exception as e:
             return {'success': False, 'error': str(e), 'url': url}
     
@@ -1232,8 +1426,7 @@ class ArticleFetcher:
                     match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.+})\s*$', script_text, re.DOTALL)
                     if match:
                         try:
-                            json_str = match.group(1).replace('undefined', 'null')
-                            initial_data = json.loads(json_str)
+                            initial_data = loads_js_object(match.group(1))
                             
                             note_detail_map = initial_data.get('note', {}).get('noteDetailMap', {})
                             note = None
@@ -1403,7 +1596,7 @@ class ArticleFetcher:
                 return self._get_toutiao_title(url)
 
             # 通用标题提取逻辑
-            response = requests.get(url, headers=self.headers, timeout=30)
+            response = requests.get(url, headers=self._headers_with_browser_cookies(url), timeout=30)
             response.encoding = response.apparent_encoding or 'utf-8'
 
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -1456,8 +1649,9 @@ class ArticleFetcher:
         try:
             # 设置知乎专用Headers
             headers = self.headers.copy()
-            if self.zhihu_cookie:
-                headers['Cookie'] = self.zhihu_cookie
+            cookie = self.zhihu_cookie or self.get_browser_cookie_header('zhihu.com')
+            if cookie:
+                headers['Cookie'] = cookie
                 headers['Referer'] = 'https://www.zhihu.com'
                 headers['x-requested-with'] = 'fetch'
 
@@ -1465,25 +1659,13 @@ class ArticleFetcher:
             response = requests.get(url, headers=headers, timeout=30)
 
             if response.status_code != 200:
-                print(f"请求失败: HTTP {response.status_code}")
-                return None
+                print(f"请求失败: HTTP {response.status_code}，尝试使用浏览器模式")
+                return self._get_zhihu_title_with_playwright(url)
 
             soup = BeautifulSoup(response.text, 'html.parser')
-
-            # 尝试从初始状态数据中提取
-            for script in soup.find_all('script'):
-                script_text = script.string or ''
-                if 'window.__INITIAL_STATE__' in script_text:
-                    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', script_text, re.DOTALL)
-                    if match:
-                        try:
-                            initial_data = json.loads(match.group(1))
-                            article_data = initial_data.get('article', {})
-                            title = article_data.get('title')
-                            if title:
-                                return title
-                        except json.JSONDecodeError:
-                            pass
+            data = self._extract_zhihu_article_data(soup, url)
+            if data and data.get('title'):
+                return data['title']
 
             # 如果初始数据提取失败，尝试从meta标签获取
             title_meta = soup.find('meta', property='og:title')
@@ -1507,6 +1689,35 @@ class ArticleFetcher:
             print(f"获取知乎标题失败: {e}", file=sys.stderr)
             return None
 
+    def _get_zhihu_title_with_playwright(self, url):
+        """使用 Playwright 浏览器模式获取知乎文章标题"""
+        if not PLAYWRIGHT_AVAILABLE:
+            return None
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=True)
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    page.goto(url, wait_until='domcontentloaded', timeout=60000)
+                    try:
+                        page.wait_for_selector('script#js-initialData, div.Post-RichText', timeout=15000)
+                    except PlaywrightTimeoutError:
+                        pass
+                    time.sleep(1)
+                    html = page.content()
+                    title = page.title()
+                finally:
+                    context.close()
+            soup = BeautifulSoup(html, 'html.parser')
+            data = self._extract_zhihu_article_data(soup, url)
+            if data and data.get('title'):
+                return data['title']
+            if title and ' - 知乎' in title:
+                return title.replace(' - 知乎', '').strip()
+            return title.strip() if title else None
+        except Exception:
+            return None
+
     def _get_xiaohongshu_title(self, url):
         """
         获取小红书笔记标题（专用方法）
@@ -1518,25 +1729,33 @@ class ArticleFetcher:
             str: 笔记标题，失败返回 None
         """
         try:
-            # 提取笔记ID并标准化URL
+            # 提取笔记ID并标准化URL（带 xsec_token 的链接必须保留原样）
             note_id = self._extract_xhs_note_id(url)
-            xhs_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else url
+            if 'xsec_token=' in url:
+                xhs_url = url
+            else:
+                xhs_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else url
             
-            # 优先使用 Playwright
-            if PLAYWRIGHT_AVAILABLE and self.xiaohongshu_cookie:
+            # 优先使用 Playwright（持久化登录态）
+            if PLAYWRIGHT_AVAILABLE:
                 try:
                     with sync_playwright() as p:
-                        browser = p.chromium.launch(headless=True)
-                        context = browser.new_context(
-                            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                        )
-                        cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
-                        context.add_cookies(cookies)
-                        page = context.new_page()
-                        page.goto(xhs_url, wait_until='networkidle', timeout=30000)
+                        context = self._launch_context(p, headless=True)
+                        if not self._context_has_cookies(context, 'xiaohongshu.com') and self.xiaohongshu_cookie:
+                            cookies = self._parse_cookie_string(self.xiaohongshu_cookie, '.xiaohongshu.com')
+                            context.add_cookies(cookies)
+                        page = context.pages[0] if context.pages else context.new_page()
+                        try:
+                            page.goto(xhs_url, wait_until='load', timeout=30000)
+                        except PlaywrightTimeoutError:
+                            pass
+                        try:
+                            page.wait_for_selector('#detail-title', timeout=10000)
+                        except PlaywrightTimeoutError:
+                            pass
                         time.sleep(2)
                         title = page.title()
-                        browser.close()
+                        context.close()
                         if title and ' - 小红书' in title:
                             return title.replace(' - 小红书', '').strip()
                         if title and title != '小红书 - 你访问的页面不见了':
@@ -1545,7 +1764,11 @@ class ArticleFetcher:
                     pass
             
             # 回退到 HTTP 请求
-            response = requests.get(url, headers=self.headers, timeout=30)
+            headers = self.headers.copy()
+            cookie = self.xiaohongshu_cookie or self.get_browser_cookie_header('xiaohongshu.com')
+            if cookie:
+                headers['Cookie'] = cookie
+            response = requests.get(url, headers=headers, timeout=30)
             response.encoding = response.apparent_encoding or 'utf-8'
 
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -1555,6 +1778,8 @@ class ArticleFetcher:
             if title_meta:
                 title = title_meta.get('content')
                 if title:
+                    if ' - 小红书' in title:
+                        return title.replace(' - 小红书', '').strip()
                     return title
 
             # 尝试从页面标题获取
@@ -1631,8 +1856,8 @@ class ArticleFetcher:
         self.base_url = url
         
         try:
-            # 获取文章内容
-            response = requests.get(url, headers=self.headers, timeout=30)
+            # 获取文章内容（自动附加浏览器登录态）
+            response = requests.get(url, headers=self._headers_with_browser_cookies(url), timeout=30)
             response.encoding = response.apparent_encoding or 'utf-8'
             
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -1834,12 +2059,15 @@ def main():
         '''
     )
     
-    parser.add_argument('url', help='要抓取的文章URL')
+    parser.add_argument('url', nargs='?', help='要抓取的文章URL')
     parser.add_argument('-o', '--output', help='Markdown文件输出目录（默认为脚本所在目录的output文件夹）')
     parser.add_argument('-i', '--images', help='图片保存目录（默认为输出目录下的images文件夹）')
     parser.add_argument('-t', '--title-only', action='store_true', help='仅获取文章标题，不下载内容')
     parser.add_argument('--no-date-prefix', action='store_true', help='文件名不包含日期前缀（默认包含日期前缀，如：20260310_文章标题.md）')
-    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.1.0')
+    parser.add_argument('--login', nargs='?', const='', metavar='URL', help='打开浏览器登录一次以保存登录态（默认打开知乎/小红书首页）')
+    parser.add_argument('--browser', choices=['edge', 'chrome', 'chromium'], default=None, help='使用的浏览器（默认 edge）')
+    parser.add_argument('--profile-dir', default=None, help='浏览器登录态配置目录（默认 .browser-profile）')
+    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.3.0')
     
     args = parser.parse_args()
     
@@ -1848,7 +2076,17 @@ def main():
     
     # 创建抓取器实例
     date_prefix = not args.no_date_prefix  # 默认为True，除非指定--no-date-prefix
-    fetcher = ArticleFetcher(output_dir=args.output, images_dir=args.images, date_prefix=date_prefix)
+    fetcher = ArticleFetcher(
+        output_dir=args.output, images_dir=args.images, date_prefix=date_prefix,
+        browser=args.browser, profile_dir=args.profile_dir,
+    )
+
+    # 登录模式
+    if args.login is not None:
+        return fetcher.login(args.login or None)
+
+    if not args.url:
+        parser.error('需要提供要抓取的文章URL，或使用 --login 登录')
     
     # 仅获取标题
     if args.title_only:
@@ -1869,8 +2107,15 @@ def main():
     elapsed_time = time.time() - start_time
     print(f"\n耗时: {elapsed_time:.2f} 秒")
     
+    # 明确结果：成功给出存放路径，失败给出原因
+    if result.get('success'):
+        if result.get('md_path'):
+            print(f"✓ 成功！文章已保存到: {result['md_path']}")
+    else:
+        print(f"✗ 抓取失败: {result.get('error', '未知错误')}")
+    
     # 返回退出码
-    return 0 if result['success'] else 1
+    return 0 if result.get('success') else 1
 
 
 if __name__ == '__main__':

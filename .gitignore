@@ -47,3 +47,6 @@ Thumbs.db
 
 # Environment
 .env
+
+# Browser login profile
+.browser-profile/

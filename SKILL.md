@@ -1,128 +1,56 @@
-# Fetcher - 网页文章爬取工具技能说明
-
-## 技能简介
-
-Fetcher 是一个将网页文章转换为 Markdown 格式并自动下载图片的工具。适用于内容采集、离线阅读、知识管理等场景。
+# Fetcher - 网页文章转 Markdown
 
 ## 快速开始
 
-### 环境安装
+```bash
+uv sync                                   # 安装依赖（统一用 uv run 执行）
+uv run python fetcher.py --login          # 登录一次（Edge 打开知乎+小红书标签页）
+uv run python fetcher.py <URL>            # 抓取文章
+```
+
+## 常用命令
 
 ```bash
-# 创建虚拟环境
-uv venv
-
-# 安装依赖
-uv pip install -r requirements.txt
-
-# 安装浏览器驱动（可选，用于Playwright备用方案）
-uv run playwright install chromium
+uv run python fetcher.py <URL>                      # 抓取文章到 output/
+uv run python fetcher.py <URL> --title-only         # 仅获取标题
+uv run python fetcher.py <URL> --no-date-prefix     # 文件名不带日期前缀
+uv run python fetcher.py <URL> -o ./out -i ./imgs   # 指定输出/图片目录
+uv run python fetcher.py --login [URL]              # 浏览器登录一次，保存登录态
+uv run python fetcher.py --browser chrome           # 切换浏览器（默认 edge）
+uv run python fetcher.py --profile-dir <dir>        # 指定登录态目录（默认 .browser-profile/）
 ```
 
-### 基础使用
+## 登录态（默认 Edge）
 
-```bash
-# 抓取文章
-uv run python fetcher.py <URL>
+- 需要登录的网站（知乎、小红书）先用 `--login` 在浏览器里登录一次，登录态保存在 `.browser-profile/`
+- 之后抓取自动带上登录态；`.env` 的 `ZHIHU_COOKIE` / `XIAOHONGSHU_COOKIE` 仅作兜底
+- 小红书链接必须用分享的完整链接，保留 `xsec_token` 参数
+- 知乎、小红书默认走 Playwright 浏览器模式（HTTP 会被 403 / 反爬拦截）
 
-# 仅获取标题
-uv run python fetcher.py <URL> --title-only
-
-# 文件名不包含日期前缀（默认包含，如：20260310_文章标题.md）
-uv run python fetcher.py <URL> --no-date-prefix
-
-# 指定输出目录
-uv run python fetcher.py <URL> -o ./output -i ./images
-```
-
-## 核心功能
-
-1. **智能内容提取**：自动识别并提取标题、作者、发布时间
-2. **格式转换**：将 HTML 转换为标准 Markdown 格式
-3. **图片下载**：自动下载所有图片，命名格式为 `时间戳_序号.扩展名`
-4. **双模式抓取**：
-   - 主模式：HTTP 请求（快速、轻量）
-   - 备用模式：Playwright 浏览器自动化（支持动态页面、需登录网站）
-5. **特殊网站支持**：微信公众号、知乎（需Cookie）、小红书（需Cookie）、GitHub等
-
-## 参数说明
-
-| 参数 | 说明 |
-|------|------|
-| `url` | 要抓取的文章URL（必填） |
-| `-t, --title-only` | 仅获取文章标题，不下载内容 |
-| `--no-date-prefix` | 文件名不包含日期前缀 |
-| `-o, --output` | Markdown文件输出目录 |
-| `-i, --images` | 图片保存目录 |
-
-## Cookie 配置
-
-对于知乎、小红书等需要登录的网站：
-
-1. 复制配置模板：
-```bash
-cp .env.example .env
-```
-
-2. 获取Cookie：
-   - 登录目标网站
-   - F12 打开开发者工具 → Network → 刷新页面 → 点击任意请求 → Headers → 复制 Cookie
-
-3. 编辑 `.env` 文件：
-```
-ZHIHU_COOKIE=你的知乎Cookie
-XIAOHONGSHU_COOKIE=你的小红书Cookie
-```
-
-## 输出结构
+## 输出
 
 ```
 output/
-├── 20260310_文章标题.md    # Markdown文件（默认带日期前缀）
-└── images/                 # 图片目录
-    ├── 202603101421_001.jpg
-    └── ...
+├── 20261225_文章标题.md    # 默认带日期前缀
+└── images/
+    └── 202612251421_001.jpg
 ```
 
-## 支持的网站
+成功时输出 `✓ 成功！文章已保存到: <路径>`，失败时输出 `✗ 抓取失败: <原因>` 并返回非 0 退出码。
 
-- ✅ 微信公众号
-- ✅ 博客平台（掘金、CSDN、博客园等）
-- ✅ 新闻网站（腾讯、新浪、网易、搜狐等）
-- ✅ GitHub
-- ✅ 知乎（需Cookie）
-- ✅ 小红书（需Cookie）
-- ✅ 其他通用网页
+## 支持网站
 
-## 使用技巧
-
-1. **默认带日期前缀**：便于按时间归档管理
-2. **使用 --no-date-prefix**：如果不需要日期前缀，添加此参数
-3. **Playwright 自动启用**：HTTP 方式失败时自动启用浏览器自动化
-4. **合理控制频率**：避免触发反爬虫机制
-
-## 注意事项
-
-- 遵守网站 robots.txt 协议
-- 仅用于个人学习和研究
-- 尊重原创作者版权
-- 合理控制抓取频率
+微信公众号、GitHub、掘金、CSDN、博客园、新闻网站、知乎（需登录）、小红书（需登录，带 xsec_token）、今日头条、其他通用网页。
 
 ## 常见问题
 
-**Q: 内容不完整怎么办？**
-A: 已优化微信公众号文章抓取逻辑，如仍有问题可尝试使用 Playwright 备用方案。
-
-**Q: 知乎/小红书无法访问？**
-A: 需要配置 Cookie，参考上文"Cookie 配置"章节。
-
-**Q: 动态内容无法获取？**
-A: Playwright 备用方案会自动启用，确保已安装浏览器驱动。
+- **未检测到登录态** → 先跑 `uv run python fetcher.py --login`
+- **小红书"笔记无法访问"** → 链接缺 `xsec_token` 或笔记已删除
+- **失败原因** → 看输出最后一行 `✗ 抓取失败: ...`
 
 ## 项目文件
 
 - `fetcher.py` - 主程序
-- `requirements.txt` - 依赖列表
 - `README.md` - 用户文档
-- `SKILL.md` - AI 技能说明（本文件）
-- `.env.example` - Cookie 配置模板
+- `CLAUDE.md` - 开发指引
+- `docs/ChangeLog.md` - 变更日志

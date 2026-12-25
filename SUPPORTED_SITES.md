@@ -72,14 +72,10 @@ Fetcher 是一个通用的网页文章爬取工具，理论上支持大多数网
 
 以下网站使用了前端动态渲染技术（SPA）或有访问限制：
 
-### 知乎专栏（需要Cookie）
+### 知乎专栏（需登录）
 - **示例**: `https://zhuanlan.zhihu.com/p/xxxxx`
-- **状态**: 需要配置Cookie
-- **说明**: 需要在 `.env` 文件中配置 `ZHIHU_COOKIE` 才能抓取
-- **配置方法**: 
-  1. 复制 `.env.example` 为 `.env`
-  2. 登录知乎后，从浏览器开发者工具中复制Cookie
-  3. 填入 `.env` 文件
+- **状态**: 需要登录态
+- **说明**: 先用 `uv run python fetcher.py --login https://www.zhihu.com` 在 Edge 登录一次即可（也可在 `.env` 配置 `ZHIHU_COOKIE` 兜底）
 - **测试文章**:
   - 玩 OpenClaw 不花一分钱？替你扒光全球 10 大免费 Token 供应商（14张图片）
 
