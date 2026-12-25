@@ -42,7 +42,7 @@ Fetcher 是一个功能强大的网页文章爬取工具，能够将任意网页
 - 智能图片命名：时间戳\_序号.扩展名（如 `202603101421_001.jpg`）
 - 自动检测图片格式（基于 URL 和 Content-Type）
 - 多线程并发下载
-- 图片保存到独立的 `images` 目录
+- 图片保存到独立目录（默认 `images/`，可用 `-i` 指定）；Markdown 内图片链接前缀与该目录保持一致
 
 ### 🔀 双模式抓取策略
 
@@ -130,6 +130,19 @@ python fetcher.py https://example.com/article -i ./my_images
 python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 ```
 
+> md 内图片链接前缀跟随 `-i` 指定的图片目录（取相对 `-o` 输出目录的目录名）：默认 `images/`，`-i ./my_images` 时写 `my_images/`，二者不会错位。
+
+### 归档到 ArcMD 剪藏
+
+按年月目录归档，图片入当月 `assets\`（年、月按当天日期动态建目录，如 2027 年 1 月 → `2027\01\`）：
+
+```bash
+uv run python fetcher.py https://example.com/article -o "D:\ArcMD\剪藏\YYYY\MM" -i "D:\ArcMD\剪藏\YYYY\MM\assets"
+```
+
+- Markdown 存当月目录，图片存当月 `assets\`，md 链接前缀为 `assets/`。
+- 剪藏内容不写入 Personal 日记、不进 Diary.db.md。
+
 ### 参数说明
 
 | 参数 | 说明 |
@@ -138,7 +151,7 @@ python fetcher.py https://example.com/article -o ./my_output -i ./my_images
 | `-t, --title-only` | 仅获取文章标题，不下载内容 |
 | `--no-date-prefix` | 文件名不包含日期前缀 |
 | `-o, --output` | Markdown 文件输出目录（默认为 `output/`） |
-| `-i, --images` | 图片保存目录（默认为 `output/images/`） |
+| `-i, --images` | 图片保存目录（默认 `output/images/`）；md 链接前缀与该目录一致 |
 | `--login [URL]` | 打开浏览器登录一次，保存登录态 |
 | `--browser` | 浏览器类型：edge / chrome / chromium（默认 edge） |
 | `--profile-dir` | 浏览器登录态配置目录（默认 `.browser-profile/`） |
@@ -177,7 +190,7 @@ cp .env.example .env
 
 ### ✅ 完美支持
 
-- **微信公众号** 文章
+- **微信公众号** 文章（普通图文与"图片轮播"消息均支持；轮播图从页面内嵌数据 `picture_page_info_list` 读取并按顺序归档）
 - **GitHub** 项目页面
 - 各类博客平台（掘金、CSDN、博客园等）
 - 新闻网站（腾讯、新浪、网易、搜狐、今日头条等）
@@ -219,7 +232,7 @@ cp .env.example .env
 ```
 output/
 ├── 20260630_文章标题.md    # Markdown 文件（默认带日期前缀）
-└── images/                 # 图片目录
+└── images/                 # 图片目录（默认；可用 -i 改为 assets 等目录）
     ├── 202606301421_001.jpg
     ├── 202606301421_002.png
     └── ...
@@ -237,6 +250,8 @@ url: "https://example.com/article"
 ---
 
 ![图片说明](images/202606301421_001.jpg)
+
+> 图片链接前缀为图片目录名（默认 `images/`；`-i` 指定 `assets` 时为 `assets/`），与实际图片保存目录一致。
 
 文章正文内容...
 
@@ -267,6 +282,7 @@ uv run python fetcher.py --login # 登录一次
 | `get_browser_cookies(domain)` | 从浏览器登录态读取 Cookie |
 | `_launch_context()` | 启动持久化 Edge 浏览器上下文 |
 | `fetch_zhihu_article(url)` | 知乎专用抓取（浏览器模式） |
+| `fetch_wechat_article(url)` | 微信公众号专用抓取（浏览器渲染，含图片轮播消息） |
 | `_extract_zhihu_article_data()` | 知乎页面数据提取（兼容新版 `js-initialData`） |
 | `fetch_xiaohongshu_note(url)` | 小红书专用抓取 |
 | `_fetch_xhs_with_playwright()` | 小红书 Playwright 模式 |

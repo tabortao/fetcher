@@ -66,11 +66,11 @@ uv run python -c "from fetcher import ArticleFetcher; f = ArticleFetcher(); prin
    - Zhihu and Xiaohongshu are Playwright-first: their HTTP endpoints return 403 / are anti-bot protected
 
 2. **Browser Login State (persistent profile)**
-   - `_launch_context(playwright, headless)` (`fetcher.py:120`): `chromium.launch_persistent_context(profile_dir, channel='msedge')`, reuses the local Edge install and the profile in `.browser-profile/`
-   - `login(url=None)` (`fetcher.py:178`): opens a headed browser so the user can log in manually; state is kept in the profile dir
-   - `get_browser_cookies(domain)` (`fetcher.py:132`) / `get_browser_cookie_header(domain)` (`fetcher.py:156`): read cookies from the persistent profile (launches a headless context, cached per domain)
-   - `_headers_with_browser_cookies(url)` (`fetcher.py:161`): attaches matching cookies to plain `requests` calls
-   - `_context_has_cookies(context, domain)` (`fetcher.py:173`): used inside Playwright flows to decide whether `.env` cookie fallback is needed
+   - `_launch_context(playwright, headless)` (`fetcher.py:129`): `chromium.launch_persistent_context(profile_dir, channel='msedge')`, reuses the local Edge install and the profile in `.browser-profile/`
+   - `login(url=None)` (`fetcher.py:187`): opens a headed browser so the user can log in manually; state is kept in the profile dir
+   - `get_browser_cookies(domain)` (`fetcher.py:141`) / `get_browser_cookie_header(domain)` (`fetcher.py:165`): read cookies from the persistent profile (launches a headless context, cached per domain)
+   - `_headers_with_browser_cookies(url)` (`fetcher.py:170`): attaches matching cookies to plain `requests` calls
+   - `_context_has_cookies(context, domain)` (`fetcher.py:182`): used inside Playwright flows to decide whether `.env` cookie fallback is needed
    - Defaults: `DEFAULT_BROWSER = 'edge'`, `DEFAULT_PROFILE_DIR = .browser-profile` (gitignored), env overrides `FETCHER_BROWSER` / `FETCHER_PROFILE_DIR`
    - Cookie priority: browser login state first, `.env` (`ZHIHU_COOKIE` / `XIAOHONGSHU_COOKIE`) only as fallback
 
@@ -79,31 +79,33 @@ uv run python -c "from fetcher import ArticleFetcher; f = ArticleFetcher(); prin
    - Used for Xiaohongshu `window.__INITIAL_STATE__` (contains `new Set([])` / `new Map([])`)
 
 4. **Platform-Specific Fetch Methods**
-   - Zhihu: `fetch_zhihu_article()` (`fetcher.py:211`) goes straight to `fetch_with_playwright(url, 'zhihu')` when Playwright is available (HTTP returns 403)
-   - Zhihu parsing: `_extract_zhihu_article_data()` (`fetcher.py:1277`) handles
+   - Zhihu: `fetch_zhihu_article()` (`fetcher.py:220`) goes straight to `fetch_with_playwright(url, 'zhihu')` when Playwright is available (HTTP returns 403)
+   - Zhihu parsing: `_extract_zhihu_article_data()` (`fetcher.py:1297`) handles
      1) new pages: `<script id="js-initialData">` → `initialState.entities.articles`
      2) old pages: `window.__INITIAL_STATE__` → `article`
      3) DOM fallback: `h1.Post-Title` + `div.Post-RichText`
-     then `_parse_zhihu_from_html()` (`fetcher.py:1342`) downloads images and writes Markdown
-   - Xiaohongshu: `fetch_xiaohongshu_note()` (`fetcher.py:850`) → `_fetch_xhs_with_playwright()` (`fetcher.py:944`)
+     then `_parse_zhihu_from_html()` (`fetcher.py:1362`) downloads images and writes Markdown
+   - Xiaohongshu: `fetch_xiaohongshu_note()` (`fetcher.py:870`) → `_fetch_xhs_with_playwright()` (`fetcher.py:964`)
      - waits `load` + `#detail-title`; detects `/404` redirect (missing/expired `xsec_token`) with a clear error
-     - parses `__INITIAL_STATE__.note.noteDetailMap` in `_parse_xhs_note_data()` (`fetcher.py:994`)
+     - parses `__INITIAL_STATE__.note.noteDetailMap` in `_parse_xhs_note_data()` (`fetcher.py:1014`)
      - `xsec_token` in the URL must be preserved (only share links work)
+   - WeChat: `fetch_wechat_article()` (`fetcher.py:1853`) uses Playwright; reads `window.cgiDataNew` for title/author/`picture_page_info_list` (image-carousel messages), parses `#js_content`, strips noise nodes (reward/tool bars/ads), slides appended in order
    - Toutiao: `fetch_toutiao_article()` uses Playwright
-   - Title-only: `get_title()` (`fetcher.py:1575`) routes to `_get_zhihu_title()` (`fetcher.py:1639`, Playwright fallback `_get_zhihu_title_with_playwright()`), `_get_xiaohongshu_title()` (`fetcher.py:1721`), `_get_toutiao_title()`, or generic extraction
+   - Title-only: `get_title()` (`fetcher.py:1595`) routes to `_get_zhihu_title()` (`fetcher.py:1659`, Playwright fallback `_get_zhihu_title_with_playwright()` (`fetcher.py:1712`)), `_get_xiaohongshu_title()` (`fetcher.py:1741`), `_get_toutiao_title()`, or generic extraction
 
 5. **Content Processing**
-   - `parse_content_to_markdown()` (`fetcher.py:608`): HTML → Markdown; image URL priority `data-src` → `src` → `data-original` → `data-url`
-   - `download_image()` (`fetcher.py:443`): single image download, records `image_map[url] = filename`
-   - `extract_images_from_content()` (`fetcher.py:552`): batch image extraction (threaded)
+   - `parse_content_to_markdown()` (`fetcher.py:628`): HTML → Markdown; image URL priority `data-src` → `src` → `data-original` → `data-url`
+   - `images_prefix` (set in `__init__`): Markdown image link prefix follows the `-i` images dir relative to output dir (default `images/`, `-i .../assets` → `assets/`)
+   - `download_image()` (`fetcher.py:452`): single image download, records `image_map[url] = filename`
+   - `extract_images_from_content()` (`fetcher.py:572`): batch image extraction (threaded)
    - Image download priority in platform parsers must match `parse_content_to_markdown()` so the local filename is found (Zhihu uses `data-src` → `src` → `data-actualsrc` → `data-original`)
 
-6. **Generic Fetch** (`fetcher.py:1833`)
+6. **Generic Fetch** (`fetcher.py:1997`)
    - `requests` with browser cookies attached; on failure falls back to `fetch_with_playwright(url, 'general')`
 
 ### Output & Result Reporting
 
-- Markdown files: `output/YYYYMMDD_标题.md` (date prefix optional), images in `output/images/YYYYMMDDHHMM_NNN.ext`
+- Markdown files: `output/YYYYMMDD_标题.md` (date prefix optional), images in `output/images/YYYYMMDDHHMM_NNN.ext` by default; `-i` overrides the images dir, and the Markdown link prefix follows that dir's basename (e.g. `assets/`)
 - YAML front matter: `title`, `author`, `date`, `url`
 - `main()` prints `✓ 成功！文章已保存到: <path>` on success, `✗ 抓取失败: <reason>` on failure, and returns exit code 1 on failure
 - Fetch result dict: `success`, `title`, `author`, `md_path`, `images_count`, `url` (or `error`)
@@ -166,7 +168,14 @@ uv run python -c "from fetcher import ArticleFetcher; f = ArticleFetcher(); prin
 - Session reuse for multiple requests
 - Browser cookie reads launch a headless persistent context and are cached per domain per process
 
-## Recent Changes (v2.3.0)
+## Recent Changes (v2.4.0)
+
+- WeChat official account articles: dedicated Playwright fetch (`fetch_wechat_article`), supports normal articles and image-carousel messages (`picture_page_info_list`), strips noise blocks
+- Image link prefix in Markdown now follows the `-i` images dir (relative to output dir, e.g. `assets/`)
+- Image download retries up to 3 times on network/DNS errors
+- ArcMD clipping archive convention documented in README / SKILL.md
+
+### Previous (v2.3.0)
 
 - Browser login state via Playwright persistent Edge profile (`--login`, `--browser`, `--profile-dir`); `.env` cookies are fallback only
 - Zhihu: Playwright-first (HTTP 403), supports new `js-initialData` page structure + DOM fallback

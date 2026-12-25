@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-25
+
+### Added
+- **微信公众号专用抓取**：支持普通图文与“图片轮播”消息（轮播图按顺序下载归档），抓取时去除标题重复、赞赏/工具栏/广告等噪声
+- 新增 `-i` 图片目录自定义时的 Markdown 链接前缀同步：图片存到哪，md 里就写哪（如 `assets/`）
+- 支持归档到 ArcMD 剪藏（按年月目录 + 当月 `assets/` 存图）
+
+### Fixed
+- 图片下载遇到网络抖动/DNS 临时失败时自动重试（最多 3 次）
+- 修复自定义图片目录时 Markdown 内图片链接与实际保存路径错位的问题
+
 ## [2.3.0] - 2026-12-25
 
 ### Added

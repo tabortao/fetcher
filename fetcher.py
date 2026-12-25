@@ -70,6 +70,11 @@ class ArticleFetcher:
         """
         self.output_dir = Path(output_dir) if output_dir else Path(__file__).parent / 'output'
         self.images_dir = Path(images_dir) if images_dir else self.output_dir / 'images'
+        # md 中图片链接相对 output_dir 的目录前缀（正斜杠），与实际保存目录保持一致
+        try:
+            self.images_prefix = self.images_dir.relative_to(self.output_dir).as_posix()
+        except ValueError:
+            self.images_prefix = self.images_dir.name
         self.date_prefix = date_prefix
         self.headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -112,7 +117,11 @@ class ArticleFetcher:
     def is_xiaohongshu_url(self, url):
         """判断是否为小红书URL"""
         return 'xiaohongshu.com' in url or 'xhslink.com' in url
-    
+
+    def is_wechat_url(self, url):
+        """判断是否为微信公众号URL"""
+        return 'mp.weixin.qq.com' in url
+
     def is_toutiao_url(self, url):
         """判断是否为今日头条URL"""
         return 'toutiao.com' in url
@@ -475,8 +484,19 @@ class ArticleFetcher:
             headers['Sec-Fetch-Mode'] = 'no-cors'
             headers['Sec-Fetch-Site'] = 'cross-site'
             
-            # 下载图片
-            response = self.session.get(img_url, headers=headers, timeout=30)
+            # 下载图片（网络抖动 / DNS 临时失败时重试）
+            response = None
+            last_err = None
+            for attempt in range(3):
+                try:
+                    response = self.session.get(img_url, headers=headers, timeout=30)
+                    break
+                except Exception as req_err:
+                    last_err = req_err
+                    if attempt < 2:
+                        time.sleep(1.5)
+            if response is None:
+                raise last_err
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
             
             # 根据实际Content-Type更新扩展名
@@ -681,7 +701,7 @@ class ArticleFetcher:
                     
                     if img_url in self.image_map:
                         local_file = self.image_map[img_url]
-                        markdown_lines.append(f"\n![{alt_text}](images/{local_file})\n")
+                        markdown_lines.append(f"\n![{alt_text}]({self.images_prefix}/{local_file})\n")
                     elif img_url.startswith('http'):
                         markdown_lines.append(f"\n![{alt_text}]({img_url})\n")
             
@@ -1111,7 +1131,7 @@ class ArticleFetcher:
                     
                     if img_url_with_param in self.image_map:
                         local_file = self.image_map[img_url_with_param]
-                        full_markdown += f"![图片](images/{local_file})\n\n"
+                        full_markdown += f"![图片]({self.images_prefix}/{local_file})\n\n"
             
             # 添加视频链接
             if video_url:
@@ -1484,7 +1504,7 @@ class ArticleFetcher:
                                             img_url = img_url.split('?')[0]
                                         img_url_with_param = img_url + '?imageView2/2/w/1080/format/webp'
                                         if img_url_with_param in self.image_map:
-                                            full_markdown += f"![图片](images/{self.image_map[img_url_with_param]})\n\n"
+                                            full_markdown += f"![图片]({self.images_prefix}/{self.image_map[img_url_with_param]})\n\n"
                                 
                                 if desc:
                                     full_markdown += "## 正文\n\n" + desc + "\n\n"
@@ -1830,6 +1850,150 @@ class ArticleFetcher:
             print(f"获取今日头条标题失败: {e}", file=sys.stderr)
             return None
 
+    def fetch_wechat_article(self, url):
+        """
+        抓取微信公众号文章（含图片轮播消息）。
+
+        普通图文与"图片轮播"消息都用 Playwright 渲染：正文从 js_content 解析，
+        整组幻灯片从 window.cgiDataNew.picture_page_info_list 读取并下载。
+        """
+        print(f"正在抓取微信公众号文章: {url}\n")
+        self.base_url = url
+
+        if not PLAYWRIGHT_AVAILABLE:
+            return self.fetch_with_playwright(url, 'general')
+
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=True)
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    page.goto(url, wait_until='domcontentloaded', timeout=60000)
+                    try:
+                        page.wait_for_load_state('networkidle', timeout=15000)
+                    except PlaywrightTimeoutError:
+                        pass
+                    page.wait_for_timeout(2000)
+                    data = page.evaluate("() => window.cgiDataNew || {}") or {}
+                    rendered = page.content()
+                finally:
+                    context.close()
+
+            soup = BeautifulSoup(rendered, 'html.parser')
+
+            title = data.get('title') or ''
+            if not title:
+                og_title = soup.find('meta', property='og:title')
+                if og_title:
+                    title = og_title.get('content') or ''
+            title = title or '未知标题'
+            author = data.get('nick_name') or data.get('author') or ''
+            publish_time = data.get('create_time') or ''
+
+            print(f"标题: {title}")
+            if author:
+                print(f"作者: {author}")
+            if publish_time:
+                print(f"发布时间: {publish_time}")
+
+            # 普通图文正文
+            content_div = soup.find('div', id='js_content')
+            markdown_content = ''
+            if content_div:
+                for tag in content_div.find_all(['script', 'style', 'nav', 'footer', 'iframe', 'noscript']):
+                    tag.decompose()
+                # 去除标题（与 front matter 重复）、赞赏/工具栏/发布时间/广告等噪声节点
+                for sel in ['h1.rich_media_title', '.footer_link_cards', '.rich_media_tool',
+                            '.rich_media_meta_list', '.reward_dialog', '.wx_bottom_sponsor_ad_area',
+                            '.rich_media_info']:
+                    for tag in content_div.select(sel):
+                        tag.decompose()
+                self.extract_images_from_content(content_div)
+
+                desc_p = content_div.find('p', id='js_image_desc')
+                if desc_p:
+                    for br in desc_p.find_all('br'):
+                        br.replace_with('\n')
+                    lines = [ln.strip() for ln in desc_p.get_text('\n').split('\n')]
+                    lines = [ln for ln in lines if ln]
+                    markdown_content = '\n\n'.join(lines)
+                else:
+                    markdown_content = self.parse_content_to_markdown(content_div)
+                    # 去掉正文开头与标题重复的 H1
+                    title_line = f"# {title}"
+                    if markdown_content.startswith(title_line):
+                        markdown_content = markdown_content[len(title_line):].strip()
+
+            # 整组幻灯片（图片轮播消息）
+            slides = data.get('picture_page_info_list') or []
+            slide_md = []
+            for idx, item in enumerate(slides, 1):
+                if not isinstance(item, dict):
+                    continue
+                cdn_url = item.get('cdn_url') or ''
+                if not cdn_url:
+                    continue
+                cdn_url = cdn_url.replace('&amp;', '&')
+                if cdn_url.startswith('//'):
+                    cdn_url = 'https:' + cdn_url
+                filename = self.download_image(cdn_url)
+                if filename:
+                    slide_md.append(f"![幻灯片 {idx}]({self.images_prefix}/{filename})")
+
+            if slide_md:
+                print(f"\n成功下载 {len(self.image_map)} 张图片\n")
+
+            # 正文为空时，用简介文字兜底
+            if not markdown_content.strip():
+                intro_html = data.get('content_noencode') or data.get('desc') or ''
+                intro_text = BeautifulSoup(intro_html, 'html.parser').get_text('\n').strip()
+                markdown_content = intro_text
+
+            # 组装 Markdown
+            yaml_front_matter = "---\n"
+            yaml_front_matter += f'title: "{title}"\n'
+            if author:
+                yaml_front_matter += f'author: "{author}"\n'
+            if publish_time:
+                yaml_front_matter += f'date: "{publish_time}"\n'
+            yaml_front_matter += f'url: "{url}"\n'
+            yaml_front_matter += "---\n\n"
+
+            full_markdown = yaml_front_matter + "\n" + markdown_content.strip()
+            if slide_md:
+                full_markdown += "\n\n" + "\n\n".join(slide_md)
+            full_markdown += "\n\n---\n\n" + f"**原文链接：** {url}\n"
+
+            md_filename = self.generate_md_filename(title)
+            md_filepath = self.output_dir / md_filename
+            counter = 1
+            while md_filepath.exists():
+                base_name = md_filename[:-3]
+                md_filename = f"{base_name}_{counter}.md"
+                md_filepath = self.output_dir / md_filename
+                counter += 1
+
+            with open(md_filepath, 'w', encoding='utf-8') as f:
+                f.write(full_markdown)
+
+            print(f"\n✓ 文章已保存: {md_filepath}")
+            print(f"✓ 图片已保存到: {self.images_dir}")
+
+            return {
+                'success': True,
+                'title': title,
+                'author': author,
+                'publish_time': publish_time,
+                'md_path': str(md_filepath),
+                'images_dir': str(self.images_dir),
+                'images_count': len(self.image_map),
+                'url': url,
+            }
+
+        except Exception as e:
+            print(f"\n✗ 抓取失败: {e}")
+            return self.fetch_with_playwright(url, 'general')
+
     def fetch(self, url):
         """
         抓取文章并保存为Markdown
@@ -1847,7 +2011,11 @@ class ArticleFetcher:
         # 检查是否为小红书链接
         if self.is_xiaohongshu_url(url):
             return self.fetch_xiaohongshu_note(url)
-        
+
+        # 检查是否为微信公众号链接
+        if self.is_wechat_url(url):
+            return self.fetch_wechat_article(url)
+
         # 检查是否为今日头条链接
         if self.is_toutiao_url(url):
             return self.fetch_toutiao_article(url)
@@ -2067,7 +2235,7 @@ def main():
     parser.add_argument('--login', nargs='?', const='', metavar='URL', help='打开浏览器登录一次以保存登录态（默认打开知乎/小红书首页）')
     parser.add_argument('--browser', choices=['edge', 'chrome', 'chromium'], default=None, help='使用的浏览器（默认 edge）')
     parser.add_argument('--profile-dir', default=None, help='浏览器登录态配置目录（默认 .browser-profile）')
-    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.3.0')
+    parser.add_argument('-v', '--version', action='version', version='%(prog)s 2.4.0')
     
     args = parser.parse_args()
     
